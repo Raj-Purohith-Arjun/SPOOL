@@ -6,19 +6,21 @@
 [![Type Checked: Mypy](https://img.shields.io/badge/type%20checked-mypy-blue.svg)](https://mypy-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A **stateful streaming data plane for LLM traffic** that decouples upstream generation lifetime from any single client HTTP connection using an append-only Redis Stream and cursor-based SSE offsets (`Last-Event-ID`).
+Your streaming LLM sessions survive disconnects and resume exactly where they stopped, while append-only Redis logs and cursor-based SSE offsets let each replica coalesce retries onto the same upstream generation.
+
+**Measured result:** retry reattach rate rises from 0% at `T=0` to 100% at `T=5s`, with ~4% token waste — see [the benchmark details](docs/benchmarks/README.md).
 
 ---
 
 ## The Problem
 
-A user on a phone submits a prompt, reads 400 tokens, and switches apps or hits a tunnel drop. Because traditional LLM gateways tie the upstream model call directly to the client's HTTP socket, that transient disconnect immediately aborts the upstream stream — the answer is lost, the tokens already generated are wasted, and the client has to start over from zero.
+A user on a phone submits a prompt, reads 400 tokens, and switches apps or hits a tunnel drop. Because traditional LLM gateways tie the upstream model call directly to the client's HTTP socket, the in-flight generation is cancelled or orphaned. A retry starts a second generation and the user receives a duplicate, duplicate suffix, or a complete restart.
 
-Mid-stream disconnect rates on mobile traffic routinely run a few percent, and every one triggers client retries. With naive cancel-on-disconnect, those retries cannot attach to the in-flight generation (**coalescing**), cannot pick up from the last received token (**resumability**), and cannot share a live stream across multiple tabs (**fan-out**) — so every transient drop turns into a duplicate upstream LLM call.
+Mid-stream disconnect rates on mobile traffic routinely run a few percent, and every one triggers client retries. With naive cancel-on-disconnect, those retries cannot attach to the in-flight generation and typically start a second upstream call. The gateway's job is to keep a live stream alive across the physical connection while remaining deterministic across replicas.
 
 ---
 
-## Quickstart in 60 Seconds
+## Quickstart
 
 ```bash
 git clone https://github.com/Raj-Purohith-Arjun/Streaming-Assistant-Gateway.git
@@ -30,7 +32,7 @@ REDIS_URL="redis://localhost:6379/0" make verify   # runs make proto -> ruff -> 
 docker compose up -d --build
 ```
 
-Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate Disconnect** (5-second `DRAINING` window), **Resume (`Last-Event-ID`)**, and **Explicit Stop**. Without Redis running, `make verify` passes 65 tests and skips the 15 live-Redis tests.
+Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate Disconnect** (5-second `DRAINING` window), **Resume (`Last-Event-ID`)**, and **Explicit Stop**. When Redis is unavailable, live-Redis tests skip automatically; with Redis running, `make verify` runs the full suite.
 
 ---
 
@@ -38,7 +40,7 @@ Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate D
 
 > **The connection does not own the stream — an append-only log does.**
 
-Tokens are written once to a Redis Stream by a single lease-fenced producer; SSE connections are stateless readers at an offset. Any gateway replica can serve any resume, and a **deferred cancellation grace window (T)** keeps an abandoned stream alive long enough for transient retries to reattach while bounding token waste.
+Tokens are written once to a Redis Stream by a single lease-fenced producer; SSE connections are stateless readers at an offset. Any gateway replica can serve any resume, and a **deferred cancellation grace window** allows temporary retries to reattach rather than start duplicate upstream calls.
 
 ---
 
@@ -99,7 +101,7 @@ PENDING ──► RUNNING ──► (subscribers == 0) ──► DRAINING ──
 
 ### 1. Deferred-Cancellation (`T`) Parameter Sweep
 
-Reproduce with `python -m bench.sweep` (`bench/out/sweep_results.json`). Runs against in-memory stores by design to isolate `DeferredCanceller` policy (`n = 30` runs per point; ×15 time compression: 600 tokens @ 300 tok/s = 2.0s simulated / 30s real-equiv; uniform client backoff 0.25–3.0s real-equiv; T = 0 routes through `DeferredCanceller`):
+Reproduce with `python -m bench.sweep` (`bench/out/sweep_results.json`). Runs against in-memory stores by design to isolate `DeferredCanceller` policy (`n = 30` runs per point; ×15 time compression; 600 synthetic tokens at 300 tok/s). Full methodology and rationale: [docs/benchmarks/README.md](docs/benchmarks/README.md).
 
 | T (sim) | T (real-equiv) | `wasted_token_ratio` (p10–p90) | `reconnect_success` (p10–p90) | `retry_attach_rate` (p10–p90) | `coalesce_ctrl` |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -121,7 +123,7 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 | `10` | `0.024 / 0.030 ms` | `59.478 / 73.235 ms` | `2.398 / 6.045 ms` |
 | `50` | `0.102 / 0.117 ms` | `410.971 / 697.873 ms` | `11.485 / 25.871 ms` |
 
-*A stateless router adds microseconds and forgets your stream; this adds 0.50 ms per token at concurrency 1 (2.40 ms at 10, 11.49 ms at 50) and can resume it.* See [docs/benchmarks/README.md](docs/benchmarks/README.md).
+*A stateless router adds microseconds and forgets your stream; this adds 0.50 ms per token at concurrency 1 (2.40 ms at 10, 11.49 ms at 50) and can resume it.* See [docs/benchmarks/README.md](docs/benchmarks/README.md) for methodology.
 
 ---
 
@@ -134,8 +136,8 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 
 ### Lightweight Client Examples (`Last-Event-ID` Auto-Resume)
 
-- **Python (`httpx`):** [examples/resumable_client.py](examples/resumable_client.py) — `ResumableStreamClient` tracks `X-Generation-ID` + `Last-Event-ID` and automatically resumes on mid-stream drops (`python -m examples.resumable_client`).
-- **Browser / Node 18+ (`fetch`):** [examples/browser_client.js](examples/browser_client.js) — zero-dependency `streamWithResume()` helper with exponential backoff.
+- **Python (`httpx`)**: [examples/resumable_client.py](examples/resumable_client.py) — `ResumableStreamClient` tracks `X-Generation-ID` + `Last-Event-ID` and automatically resumes on mid-stream errors.
+- **Browser / Node 18+ (`fetch`)**: [examples/browser_client.js](examples/browser_client.js) — zero-dependency `streamWithResume()` helper with exponential backoff.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -152,7 +154,7 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 
 ## Known Limitations
 
-- **Producer death cannot resume the upstream LLM call:** Replicas share the Redis Stream and lease state, so SSE readers survive gateway restarts up to the last flushed token, but if the active producer process itself dies mid-stream, the upstream HTTP stream cannot be migrated; the generation transitions to `FAILED` / `EXPIRED` rather than silently re-prompting (which would risk non-deterministic duplicate output).
+- **Producer death cannot resume the upstream LLM call:** Replicas share the Redis Stream and lease state, so SSE readers survive gateway restarts up to the last flushed token, but if the active producer dies mid-upstream, a user cannot resume the upstream call itself.
 - **Added Redis latency vs stateless routers:** Every token incurs a Redis `XADD` Lua round-trip and `XREAD` wake-up (`0.50 ms` p50 at concurrency 1, `11.49 ms` p50 at concurrency 50).
 - **Single-machine benchmark scope:** Both `bench/sweep.py` (in-memory stores) and `bench/latency.py` (local Docker Redis) were measured on a single host.
 
@@ -160,11 +162,11 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 
 ## Prior Art & Architecture Decision Records
 
-Built on ideas from [Vercel `resumable-stream`](https://github.com/vercel/resumable-stream), Upstash Redis Streams resumable AI streaming patterns, and deferred-cancellation grace windows for transient mobile disconnects.
+Built on ideas from [Vercel `resumable-stream`](https://github.com/vercel/resumable-stream), Upstash Redis Streams resumable AI streaming patterns, and deferred-cancellation grace windows for traffic.
 
 - [ADR-001: Token Log & Cursor-Based SSE IDs](docs/adr/001-token-log-and-sse-ids.md)
 - [ADR-002: Fenced Leases & Single-Producer Election](docs/adr/002-lease-fencing-and-producer.md)
-- [ADR-003: Subscriber ZSET & Deferred Cancellation](docs/adr/003-subscriber-zset-and-deferred-cancel.md)
+- [ADR-003: Subscriber ZSET & Deferred Cancellation](docs/adr/003-subcriber-zset-and-deferred-cancel.md)
 - [ADR-004: Choosing the Default Drain Timeout (`DRAIN_TIMEOUT_SECONDS`)](docs/adr/004-choosing-drain-timeout.md)
 
 ---
@@ -173,7 +175,7 @@ Built on ideas from [Vercel `resumable-stream`](https://github.com/vercel/resuma
 
 ```bash
 docker compose up -d redis
-REDIS_URL="redis://localhost:6379/0" make verify   # make proto -> ruff -> mypy -> pytest (80 tests)
+REDIS_URL="redis://localhost:6379/0" make verify   # make proto -> ruff -> mypy -> pytest
 ```
 
 MIT License. See [LICENSE](LICENSE).
