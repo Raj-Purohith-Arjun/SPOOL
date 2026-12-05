@@ -1,4 +1,4 @@
-# SPOOL- The Streaming Assistant Gateway
+# SPOOL - The Streaming Assistant Gateway
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![CI](https://github.com/Raj-Purohith-Arjun/Streaming-Assistant-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Raj-Purohith-Arjun/Streaming-Assistant-Gateway/actions/workflows/ci.yml)
