@@ -1,5 +1,6 @@
 # SPOOL - The Streaming Assistant Gateway
 
+[![Website](https://img.shields.io/badge/website-live-35d6c4.svg)](https://raj-purohith-arjun.github.io/portfolio/spool/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![CI](https://github.com/Raj-Purohith-Arjun/SPOOL/actions/workflows/ci.yml/badge.svg)](https://github.com/Raj-Purohith-Arjun/SPOOL/actions/workflows/ci.yml)
 [![Code Style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
