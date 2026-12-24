@@ -8,7 +8,8 @@ proto:
 		--python_out=./app/grpc_server/generated \
 		--grpc_python_out=./app/grpc_server/generated \
 		./protos/assistant.proto
-	sed -i 's/^import assistant_pb2 as assistant__pb2/from . import assistant_pb2 as assistant__pb2/' ./app/grpc_server/generated/assistant_pb2_grpc.py
+	sed -i.bak 's/^import assistant_pb2 as assistant__pb2/from . import assistant_pb2 as assistant__pb2/' ./app/grpc_server/generated/assistant_pb2_grpc.py
+	rm -f ./app/grpc_server/generated/assistant_pb2_grpc.py.bak
 
 dev:
 	uvicorn app.gateway.main:app --host 0.0.0.0 --port 8000 --reload
