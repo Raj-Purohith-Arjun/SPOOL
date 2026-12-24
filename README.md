@@ -1,10 +1,10 @@
 # SPOOL - The Streaming Assistant Gateway
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![CI](https://github.com/Raj-Purohith-Arjun/Streaming-Assistant-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Raj-Purohith-Arjun/Streaming-Assistant-Gateway/actions/workflows/ci.yml)
+[![CI](https://github.com/Raj-Purohith-Arjun/SPOOL/actions/workflows/ci.yml/badge.svg)](https://github.com/Raj-Purohith-Arjun/SPOOL/actions/workflows/ci.yml)
 [![Code Style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Type Checked: Mypy](https://img.shields.io/badge/type%20checked-mypy-blue.svg)](https://mypy-lang.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 
 Your streaming LLM sessions survive disconnects and resume exactly where they stopped, while append-only Redis logs and cursor-based SSE offsets let each replica coalesce retries onto the same upstream generation.
 
@@ -22,10 +22,14 @@ Mid-stream disconnect rates on mobile traffic routinely run a few percent, and e
 
 ## Quickstart
 
+Requires Python 3.11+ and Docker (running). With a newer Python, use its command in the venv step, such as `python3.12`.
+
 ```bash
-git clone https://github.com/Raj-Purohith-Arjun/Streaming-Assistant-Gateway.git
-cd Streaming-Assistant-Gateway
+git clone https://github.com/Raj-Purohith-Arjun/SPOOL.git
+cd SPOOL
 cp .env.example .env
+python3.11 -m venv .venv
+source .venv/bin/activate
 pip install -e ".[dev]"
 docker compose up -d redis
 REDIS_URL="redis://localhost:6379/0" make verify   # runs make proto -> ruff -> mypy -> pytest
@@ -166,7 +170,7 @@ Built on ideas from [Vercel `resumable-stream`](https://github.com/vercel/resuma
 
 - [ADR-001: Token Log & Cursor-Based SSE IDs](docs/adr/001-token-log-and-sse-ids.md)
 - [ADR-002: Fenced Leases & Single-Producer Election](docs/adr/002-lease-fencing-and-producer.md)
-- [ADR-003: Subscriber ZSET & Deferred Cancellation](docs/adr/003-subcriber-zset-and-deferred-cancel.md)
+- [ADR-003: Subscriber ZSET & Deferred Cancellation](docs/adr/003-subscriber-zset-and-deferred-cancel.md)
 - [ADR-004: Choosing the Default Drain Timeout (`DRAIN_TIMEOUT_SECONDS`)](docs/adr/004-choosing-drain-timeout.md)
 
 ---
@@ -178,4 +182,4 @@ docker compose up -d redis
 REDIS_URL="redis://localhost:6379/0" make verify   # make proto -> ruff -> mypy -> pytest
 ```
 
-MIT License. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).
