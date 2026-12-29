@@ -132,6 +132,7 @@ class RedisGenerationStore:
         )
       cursor = entry_id
 
+    log_is_frozen = False
     while True:
       response = await self._redis.xread(streams={stream_key: cursor}, block=None)
       raw_entries = extract_xread_entries(response)
@@ -145,8 +146,14 @@ class RedisGenerationStore:
           break
         continue
 
-      if block_ms is None or await self.read_terminal(gen_id) is not None:
+      if block_ms is None or log_is_frozen:
         break
+
+      if await self.read_terminal(gen_id) is not None:
+        # Tokens may have landed since the read above came up empty. A terminal log takes no
+        # more of them (I4), so one more read from the cursor collects each exactly once.
+        log_is_frozen = True
+        continue
 
       blocked = await self._redis.xread(streams={stream_key: cursor}, block=block_ms)
       blocked_entries = extract_xread_entries(blocked)
