@@ -7,7 +7,7 @@ the real app.
 
 ### Index
 - [ ] 1.1 Keep live subscribers registered
-- [ ] 1.2 Deliver every token before the terminal frame
+- [x] 1.2 Deliver every token before the terminal frame (e46dbe8)
 - [ ] 1.3 Fail orphaned generations
 - [ ] 1.4 Share the drain deadline across replicas
 - [ ] 1.5 Connect startup and shutdown
