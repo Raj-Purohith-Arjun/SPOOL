@@ -19,7 +19,8 @@ DEFAULT_ORPHAN_GRACE_SECONDS = 15.0
 class GenerationReaper:
   """Background reaper that cleans up after crashed replicas.
 
-  It fails generations whose producer is gone and drains those whose subscribers expired.
+  It fails generations whose producer is gone, drains those whose subscribers expired, and
+  finishes overdue drains whose timer was lost.
   """
 
   def __init__(
@@ -42,7 +43,7 @@ class GenerationReaper:
     self._task: asyncio.Task[None] | None = None
 
   async def reap_once(self, gen_ids: Iterable[str]) -> list[str]:
-    """Fail orphans in ``gen_ids``, then arm drain timers for RUNNING ones with 0 subscribers.
+    """Fail orphans in ``gen_ids``, finish overdue drains, and drain RUNNING ones with no readers.
 
     Return the ids whose drain timer was armed.
     """
@@ -56,12 +57,20 @@ class GenerationReaper:
         status = await self._registry.get_status(gen_id)
       except KeyError:
         continue
+      if status == GenerationStatus.DRAINING:
+        # Its timer may have died with another replica. A drain that is not due is left alone.
+        await self._canceller.finish_overdue_drain(gen_id)
+        continue
       if status != GenerationStatus.RUNNING:
         continue
-      if await self._subscribers.active_count(gen_id) == 0 and (
-        await self._canceller.schedule_drain_if_empty(gen_id)
-      ):
-        reaped.append(gen_id)
+      if await self._subscribers.active_count(gen_id) > 0:
+        continue
+      try:
+        if await self._canceller.schedule_drain_if_empty(gen_id):
+          reaped.append(gen_id)
+      except KeyError:
+        # The status key expired after the check above; the live index prunes such ids.
+        continue
     return reaped
 
   def start(

@@ -44,45 +44,52 @@ class DeferredCanceller:
         await task
 
   async def _drain_after_timeout(self, gen_id: str) -> None:
-    await asyncio.sleep(self._drain_timeout_seconds)
+    # The deadline lives in the registry; this timer only decides when to look at it. Another
+    # replica may have started a newer drain since, in which case wait out what is left of it.
+    remaining_seconds = self._drain_timeout_seconds
+    while remaining_seconds > 0:
+      await asyncio.sleep(remaining_seconds)
+      remaining_seconds = await self.finish_overdue_drain(gen_id)
 
-    should_cancel = False
+  async def finish_overdue_drain(self, gen_id: str) -> float:
+    """Expire ``gen_id`` if its drain deadline has passed and it has no subscribers.
+
+    Return the seconds left until the deadline, or 0 if there is nothing left to wait for.
+    """
     async with self._lock:
-      self._drain_tasks.pop(gen_id, None)
-      # Re-verify zero subscribers and DRAINING state after sleep to prevent races (I7).
-      if (
-        await self._subscribers.active_count(gen_id) == 0
-        and await self._registry.get_status(gen_id) == GenerationStatus.DRAINING
-      ):
-        with contextlib.suppress(InvalidTransitionError):
-          await self._registry.transition(gen_id, GenerationStatus.EXPIRED)
-          should_cancel = True
+      expired = False
+      # In one process this check under the lock is enough (I7). Across replicas a reader can
+      # still register after it, so the Redis registry counts again inside its atomic script.
+      if await self._subscribers.active_count(gen_id) == 0:
+        check = await self._registry.expire_drain(gen_id)
+        if check.remaining_seconds > 0:
+          return check.remaining_seconds
+        expired = check.expired
+      # Forget the timer before the cleanup below, so that aclose() cannot interrupt it.
+      await self._cancel_drain_timer(gen_id)
 
-    if not should_cancel:
-      return
+    if not expired:
+      return 0.0
 
+    # The Redis registry has already written this marker; the in-memory one cannot.
     with contextlib.suppress(GenerationClosedError):
       await self._gen_store.mark_terminal(gen_id, TerminalStatus.EXPIRED)
     if self._on_cancel is not None:
       await self._on_cancel(gen_id)
     if self._telemetry is not None:
       self._telemetry.record_drain_expiration()
+    return 0.0
 
   async def schedule_drain_if_empty(self, gen_id: str) -> bool:
     """Transition RUNNING -> DRAINING and arm the drain timer if active_count is 0."""
     async with self._lock:
-      if (
-        await self._subscribers.active_count(gen_id) == 0
-        and await self._registry.get_status(gen_id) == GenerationStatus.RUNNING
-      ):
-        try:
-          await self._registry.transition(gen_id, GenerationStatus.DRAINING)
-        except InvalidTransitionError:
-          return False
-        await self._cancel_drain_timer(gen_id)
-        self._drain_tasks[gen_id] = asyncio.create_task(self._drain_after_timeout(gen_id))
-        return True
-    return False
+      if await self._subscribers.active_count(gen_id) > 0:
+        return False
+      if not await self._registry.begin_drain(gen_id, self._drain_timeout_seconds):
+        return False
+      await self._cancel_drain_timer(gen_id)
+      self._drain_tasks[gen_id] = asyncio.create_task(self._drain_after_timeout(gen_id))
+      return True
 
   async def on_subscribe(self, gen_id: str, sub_id: str) -> int:
     """Register ``sub_id``; cancel any active drain timer and revive DRAINING -> RUNNING."""

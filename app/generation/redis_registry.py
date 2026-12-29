@@ -1,10 +1,13 @@
+import math
 from uuid import uuid4
 
 from redis.asyncio import Redis
 
+from app.generation.coalescer import DrainCheck
 from app.generation.state import GenerationStatus, InvalidTransitionError
-from app.store._lua import FAIL_ORPHAN_LUA
+from app.store._lua import BEGIN_DRAIN_LUA, EXPIRE_DRAIN_LUA, FAIL_ORPHAN_LUA
 from app.store.redis_store import RedisGenerationStore
+from app.store.subscribers import RedisSubscriberRegistry
 
 DEFAULT_REGISTRY_TTL_SECONDS = 3600
 ORPHAN_REASON = "producer_lost"
@@ -32,6 +35,7 @@ return {ARGV[1], '1'}
 """
 
 # Atomically validate state machine transition, refresh TTLs, and drop ended ids from the index.
+# Any transition ends the current drain, so its deadline is cleared too.
 _TRANSITION_LUA = """
 local current = redis.call('GET', KEYS[1])
 if not current then
@@ -53,6 +57,7 @@ if not valid then
   return {0, 'INVALID', current}
 end
 redis.call('SET', KEYS[1], target, 'EX', tonumber(ARGV[2]))
+redis.call('DEL', KEYS[3])
 if target == 'RUNNING' or target == 'DRAINING' then
   redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
 else
@@ -96,6 +101,8 @@ class RedisGenerationRegistry:
     self._transition_script = self._redis.register_script(_TRANSITION_LUA)
     self._live_gen_ids_script = self._redis.register_script(_LIVE_GEN_IDS_LUA)
     self._fail_orphan_script = self._redis.register_script(FAIL_ORPHAN_LUA)
+    self._begin_drain_script = self._redis.register_script(BEGIN_DRAIN_LUA)
+    self._expire_drain_script = self._redis.register_script(EXPIRE_DRAIN_LUA)
 
   @staticmethod
   def request_key(key: str) -> str:
@@ -106,6 +113,11 @@ class RedisGenerationRegistry:
   def status_key(gen_id: str) -> str:
     """Return the Redis lifecycle metadata key for ``gen_id``."""
     return f"gen:{gen_id}:meta"
+
+  @staticmethod
+  def drain_deadline_key(gen_id: str) -> str:
+    """Return the key holding the drain deadline of ``gen_id``, in Redis milliseconds."""
+    return f"gen:{gen_id}:drain_deadline"
 
   async def get_or_create(self, request_key: str) -> tuple[str, bool]:
     """Return ``(gen_id, created)`` atomically across replicas, coalescing live generations."""
@@ -121,7 +133,7 @@ class RedisGenerationRegistry:
   async def transition(self, gen_id: str, target: GenerationStatus) -> GenerationStatus:
     """Atomically transition ``gen_id`` to ``target``; raise on invalid/unknown state."""
     result = await self._transition_script(
-      keys=[self.status_key(gen_id), self.LIVE_KEY],
+      keys=[self.status_key(gen_id), self.LIVE_KEY, self.drain_deadline_key(gen_id)],
       args=[target.value, self._ttl_seconds, gen_id],
     )
     if int(result[0]) == 0:
@@ -156,7 +168,48 @@ class RedisGenerationRegistry:
         RedisGenerationStore.lease_key(gen_id),
         self.status_key(gen_id),
         self.LIVE_KEY,
+        self.drain_deadline_key(gen_id),
       ],
       args=[gen_id, int(grace_seconds * 1000), ORPHAN_REASON, self._ttl_seconds],
     )
     return int(failed) == 1
+
+  async def begin_drain(self, gen_id: str, timeout_seconds: float) -> bool:
+    """Atomically start draining ``gen_id`` if it is RUNNING and has no subscribers.
+
+    Return ``True`` only if this call started the drain. The deadline is set and later checked
+    with Redis ``TIME``, so replicas with different clocks agree on it. Raise ``KeyError`` if
+    ``gen_id`` is unknown.
+    """
+    # The deadline key must outlive the deadline: a missing key counts as an overdue drain.
+    deadline_ttl_seconds = self._ttl_seconds + math.ceil(timeout_seconds)
+    started = await self._begin_drain_script(
+      keys=[
+        self.status_key(gen_id),
+        self.LIVE_KEY,
+        RedisSubscriberRegistry.subscribers_key(gen_id),
+        self.drain_deadline_key(gen_id),
+      ],
+      args=[math.ceil(timeout_seconds * 1000), self._ttl_seconds, deadline_ttl_seconds],
+    )
+    if int(started) == -1:
+      raise KeyError(f"Unknown generation: {gen_id!r}")
+    return int(started) == 1
+
+  async def expire_drain(self, gen_id: str) -> DrainCheck:
+    """Atomically expire ``gen_id`` if its drain is overdue and it still has no subscribers.
+
+    The same step writes the terminal marker, so no token can be appended after it (I4).
+    """
+    expired, remaining_ms = await self._expire_drain_script(
+      keys=[
+        RedisGenerationStore.stream_key(gen_id),
+        RedisGenerationStore.terminal_key(gen_id),
+        self.status_key(gen_id),
+        self.LIVE_KEY,
+        RedisSubscriberRegistry.subscribers_key(gen_id),
+        self.drain_deadline_key(gen_id),
+      ],
+      args=[gen_id, self._ttl_seconds],
+    )
+    return DrainCheck(expired=int(expired) == 1, remaining_seconds=int(remaining_ms) / 1000)
