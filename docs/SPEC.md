@@ -12,7 +12,7 @@ the real app.
 - [x] 1.4 Share the drain deadline across replicas (fed8f28)
 - [x] 1.6 Stop finished producers from hanging (9d60f82)
 - [x] 1.5 Connect startup and shutdown (0f70b2c)
-- [ ] 1.7 Stop `read_from` dropping the last tokens
+- [x] 1.7 Stop `read_from` dropping the last tokens (8d49d12)
 
 ### Rules for every slice
 - Work in index order. 1.1 must land before 1.5, or the running reaper would cancel healthy streams.
