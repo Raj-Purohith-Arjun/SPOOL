@@ -131,6 +131,12 @@ class GatewayService:
 
         terminal = await self._gen_store.read_terminal(gen_id)
         if terminal is not None:
+          # Tokens may have landed since the read above came up empty. The log is frozen once
+          # terminal (I4), so one non-blocking read from the cursor collects all of them.
+          async for event in self._gen_store.read_from(gen_id, offset=cursor, block_ms=None):
+            last_seen_id = event.event_id
+            yield self._sse_encoder.encode_token(event)
+
           terminal_event_id = last_seen_id or format_event_id(
             terminal.last_index if terminal.last_index is not None else 0,
             "0-0",
