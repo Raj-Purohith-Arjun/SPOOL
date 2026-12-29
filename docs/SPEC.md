@@ -11,7 +11,7 @@ the real app.
 - [x] 1.3 Fail orphaned generations (85e599e)
 - [x] 1.4 Share the drain deadline across replicas (fed8f28)
 - [x] 1.6 Stop finished producers from hanging (9d60f82)
-- [ ] 1.5 Connect startup and shutdown
+- [x] 1.5 Connect startup and shutdown (0f70b2c)
 - [ ] 1.7 Stop `read_from` dropping the last tokens
 
 ### Rules for every slice
@@ -69,7 +69,7 @@ the real app.
 - **Touches:** `app/gateway/main.py`, `app/gateway/service.py`, `app/core/config.py`, `app/core/redis.py`, `Dockerfile`, `tests/test_lifespan.py` (new)
 - **Do:**
   - Add a FastAPI lifespan that starts `GenerationReaper` with `registry.live_gen_ids`. Add settings for the reaper interval and orphan grace period, and reject a grace period shorter than the lease TTL.
-  - On shutdown, stop the reaper, cancel this replica's producers and mark their unfinished generations `FAILED` (`shutdown`), then close drain timers and the Redis pool.
+  - On shutdown, first mark this replica's unfinished generations `FAILED` (`shutdown`), so that a producer that loses the cancellation cannot append or complete. Then cancel its producers, stop the reaper, close drain timers and close the Redis pool, all within a bounded timeout.
   - Pass one `GatewayTelemetry` to both the service and the canceller.
   - Set uvicorn `--timeout-graceful-shutdown` in the `Dockerfile`. Uvicorn waits for open connections before running lifespan shutdown, so an active SSE stream would otherwise block it.
 - **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_lifespan.py -rs` and `make verify` pass. Tests cover the reaper starting and stopping, and an active generation ending as `FAILED` on shutdown.
