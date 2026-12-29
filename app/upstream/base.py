@@ -1,7 +1,12 @@
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
+
+# SSE ends lines only on these. ``str.splitlines`` and httpx ``aiter_lines`` also break on U+2028,
+# U+2029 and U+0085, which JSON allows unescaped inside a payload.
+_SSE_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 @runtime_checkable
@@ -11,6 +16,20 @@ class UpstreamAdapter(Protocol):
   def stream(self, prompt: str, *, model: str | None = None) -> AsyncIterator[str]:
     """Yield text token deltas for ``prompt``."""
     ...
+
+
+async def _iter_sse_lines(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
+  """Yield the lines of an SSE body arriving in ``chunks``.
+
+  A CRLF pair split across two chunks yields one extra blank line, so callers must ignore blanks.
+  """
+  pending = ""
+  async for chunk in chunks:
+    *lines, pending = _SSE_LINE_END.split(pending + chunk)
+    for line in lines:
+      yield line
+  if pending:
+    yield pending
 
 
 async def stream_sse_post(
@@ -33,7 +52,7 @@ async def stream_sse_post(
     ) as response,
   ):
     response.raise_for_status()
-    async for line in response.aiter_lines():
+    async for line in _iter_sse_lines(response.aiter_text()):
       if not line.startswith("data:"):
         continue
       yield line[5:].strip()

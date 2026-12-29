@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -29,7 +30,8 @@ def _parse_sse_block(block: str) -> StreamEvent | None:
   """Parse one SSE block; return ``None`` for empty blocks or heartbeat comments."""
   if not block:
     return None
-  lines = block.splitlines()
+  # Not str.splitlines: it also breaks on U+2028, U+2029 and U+0085, which are payload text.
+  lines = re.split(r"\r\n|\r|\n", block)
   if all(not line or line.startswith(":") for line in lines):
     return None
 
