@@ -10,8 +10,9 @@ the real app.
 - [x] 1.2 Deliver every token before the terminal frame (e46dbe8)
 - [x] 1.3 Fail orphaned generations (85e599e)
 - [x] 1.4 Share the drain deadline across replicas (fed8f28)
-- [ ] 1.6 Stop finished producers from hanging
+- [x] 1.6 Stop finished producers from hanging (9d60f82)
 - [ ] 1.5 Connect startup and shutdown
+- [ ] 1.7 Stop `read_from` dropping the last tokens
 
 ### Rules for every slice
 - Work in index order. 1.1 must land before 1.5, or the running reaper would cancel healthy streams.
@@ -80,3 +81,10 @@ the real app.
 - **Do:** Confirm the cause first. Then make the heartbeat loop stop on an explicit signal instead of relying on cancellation alone, so `run` always reaches `mark_terminal` and releases its lease.
 - **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_producer_shutdown.py -rs` and `make verify` pass. The test forces a swallowed cancellation and asserts that the generation ends `COMPLETED` and the lease is released.
 - **Watch:** I3, I4. The lease must stay valid until the terminal write, which is fenced.
+
+### 1.7 Stop `read_from` dropping the last tokens
+- **Why:** `test_redis_blocking_xread_receives_tokens_and_wakes_on_terminal` in `tests/test_redis_store.py` is flaky: it failed 12 of 40 runs, then 13 of 40 on a recheck, where the reader received `hello ` without `world`. Likely cause, from reading the code and not yet confirmed: `RedisGenerationStore.read_from` gets an empty non-blocking read, then `read_terminal` finds the generation terminal and the loop exits, skipping tokens appended between the two calls. `stream_sse` reads once more after a terminal state (1.2), which should cover the gateway, but other callers of `read_from` would lose tokens.
+- **Touches:** `app/store/redis_store.py`, `tests/test_read_terminal_race.py` (new)
+- **Do:** Confirm the cause with a test that forces the race. Then make `read_from` read once more from the cursor after it sees a terminal state, before it exits. The log is frozen by then (I4), so one read is enough.
+- **Done when:** `scripts/gate-fast.sh` exits 0, `pytest tests/test_read_terminal_race.py -rs` and `make verify` pass, and the flaky test passes 40 runs in a row.
+- **Watch:** I1, I2, I5. The extra read must not repeat a token.
