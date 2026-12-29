@@ -10,11 +10,12 @@ the real app.
 - [x] 1.2 Deliver every token before the terminal frame (e46dbe8)
 - [x] 1.3 Fail orphaned generations (85e599e)
 - [ ] 1.4 Share the drain deadline across replicas
-- [ ] 1.5 Connect startup and shutdown
 - [ ] 1.6 Stop finished producers from hanging
+- [ ] 1.5 Connect startup and shutdown
 
 ### Rules for every slice
-- Work in order. 1.1 must land before 1.5, or the running reaper would cancel healthy streams.
+- Work in index order. 1.1 must land before 1.5, or the running reaper would cancel healthy streams.
+- 1.6 runs before 1.5: the reaper cannot rescue a hung producer that keeps renewing its lease.
 - Write the failing test, show it failing, then stop for approval before implementing
   (`AGENTS.md`, workflow rule 2). Test and fix land together as one commit.
 - Run `Done when` commands with `REDIS_URL=redis://localhost:6379/0` and Redis up. A skipped
@@ -26,8 +27,8 @@ the real app.
 
 ### 1.1 Keep live subscribers registered
 - **Why:** `stream_sse` only heartbeats after a 250 ms token gap. On a steady stream longer than `SUBSCRIBER_TTL_SECONDS`, a live reader ages out, and the generation is cancelled when another reader leaves.
-- **Touches:** `app/gateway/service.py`, `app/store/subscribers.py`, `tests/test_subscriber_heartbeat.py` (new)
-- **Do:** Expose `ttl_seconds` on `SubscriberRegistry` and both implementations. Heartbeat from a per-connection task every `ttl_seconds / 3`, independent of token flow, replacing the inline call. If `heartbeat` returns `False`, re-register through `canceller.on_subscribe` so a `DRAINING` generation is revived. On disconnect, cancel and await the task before `on_unsubscribe`.
+- **Touches:** `app/gateway/service.py`, `app/store/subscribers.py`, `tests/test_subscriber_heartbeat.py` (new), `tests/test_disconnect_drain.py` (new, regression follow-up)
+- **Do:** Expose `ttl_seconds` on `SubscriberRegistry` and both implementations. Heartbeat from a per-connection task every `ttl_seconds / 3`, independent of token flow, replacing the inline call. If `heartbeat` returns `False`, re-register through `canceller.on_subscribe` so a `DRAINING` generation is revived. On disconnect, signal the task to stop and await it before `on_unsubscribe`; do not cancel it, because a revival cancelled halfway leaves the generation `DRAINING` with no timer. Run this cleanup in its own task, because the server cancels every await in a disconnected stream.
 - **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_subscriber_heartbeat.py -rs` and `make verify` pass. The test streams without gaps for longer than the TTL, drops a second reader, and asserts the first receives every token.
 - **Watch:** I7. A late heartbeat must never re-register a closed connection, which would pin the generation open (I6).
 
