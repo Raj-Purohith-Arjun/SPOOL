@@ -36,6 +36,13 @@ async def _cancel_task(task: asyncio.Task[None] | None) -> None:
       await task
 
 
+async def _stop_heartbeat(task: asyncio.Task[None] | None, stop: asyncio.Event) -> None:
+  # A Redis call can swallow the cancellation, so only the signal guarantees the loop ends.
+  # The cancel is still needed to interrupt a call that has stalled.
+  stop.set()
+  await _cancel_task(task)
+
+
 class Producer:
   """Single-producer runner with background lease heartbeat and fenced writes (I3, I4)."""
 
@@ -63,9 +70,14 @@ class Producer:
       await _close_upstream(upstream)
       return False
 
+    stop_heartbeat = asyncio.Event()
+
     async def _heartbeat_loop() -> None:
       while True:
-        await asyncio.sleep(self._config.heartbeat_interval_seconds)
+        # Sleep for one interval, returning at once if told to stop.
+        with contextlib.suppress(TimeoutError):
+          await asyncio.wait_for(stop_heartbeat.wait(), self._config.heartbeat_interval_seconds)
+          return
         await self._lease_store.renew_lease(
           gen_id,
           self._owner_id,
@@ -100,7 +112,7 @@ class Producer:
           raise exc
         return False
 
-      await _cancel_task(heartbeat_task)
+      await _stop_heartbeat(heartbeat_task, stop_heartbeat)
       pump_exc = pump_task.exception()
       if pump_exc is not None:
         if isinstance(pump_exc, StaleLeaseError):
@@ -125,11 +137,11 @@ class Producer:
       )
       return True
     except asyncio.CancelledError:
-      await _cancel_task(heartbeat_task)
+      await _stop_heartbeat(heartbeat_task, stop_heartbeat)
       await _cancel_task(pump_task)
       raise
     finally:
-      await _cancel_task(heartbeat_task)
+      await _stop_heartbeat(heartbeat_task, stop_heartbeat)
       await _cancel_task(pump_task)
       await _close_upstream(upstream)
       with contextlib.suppress(StaleLeaseError):
