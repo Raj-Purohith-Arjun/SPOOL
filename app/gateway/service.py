@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import httpx
 import structlog
+from redis.exceptions import RedisError
 
 from app.cancel import DeferredCanceller
 from app.core.telemetry import GatewayTelemetry
@@ -51,6 +52,8 @@ class GatewayService:
     self._owner_id = owner_id or f"gateway-{uuid4()}"
     self._telemetry = telemetry
     self._producer_tasks: dict[str, asyncio.Task[None]] = {}
+    # Strong references: the event loop alone may drop a running task.
+    self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
   async def _run_producer(self, gen_id: str, prompt: str) -> None:
     producer = Producer(
@@ -111,6 +114,53 @@ class GatewayService:
       async for _ in self._gen_store.read_from(gen_id, offset=last_event_id, block_ms=None):
         break
 
+  async def _keep_subscriber_registered(
+    self,
+    gen_id: str,
+    sub_id: str,
+    closed: asyncio.Event,
+  ) -> None:
+    """Heartbeat ``sub_id`` until ``closed``, however steadily tokens arrive (I7)."""
+    # Three beats per TTL, so one failed beat does not expire a live reader.
+    interval_seconds = self._subscribers.ttl_seconds / 3
+    revival_pending = False
+    while True:
+      try:
+        async with asyncio.timeout(interval_seconds):
+          await closed.wait()
+        return
+      except TimeoutError:
+        pass  # Still connected, so another beat is due.
+
+      try:
+        still_registered = await self._subscribers.heartbeat(gen_id, sub_id)
+        if still_registered and not revival_pending:
+          continue
+        if closed.is_set():
+          return
+        # Subscribe through the canceller so a DRAINING generation is revived. A failed attempt
+        # may already have registered the reader, so a good heartbeat does not prove it worked.
+        revival_pending = True
+        await self._canceller.on_subscribe(gen_id, sub_id)
+        revival_pending = False
+      except (RedisError, KeyError):
+        logger.warning("subscriber_heartbeat_failed", gen_id=gen_id, sub_id=sub_id, exc_info=True)
+
+  async def _unsubscribe_after_heartbeat(
+    self,
+    gen_id: str,
+    sub_id: str,
+    heartbeat_task: asyncio.Task[None],
+  ) -> None:
+    """Unsubscribe a closed connection once its heartbeat task can no longer register it."""
+    await asyncio.wait({heartbeat_task})
+    try:
+      await self._canceller.on_unsubscribe(gen_id, sub_id)
+    except (RedisError, KeyError):
+      # Log here: nobody is left to see the error if the connection's own task was cancelled.
+      logger.warning("unsubscribe_failed", gen_id=gen_id, sub_id=sub_id, exc_info=True)
+      raise
+
   async def stream_sse(
     self,
     gen_id: str,
@@ -154,13 +204,22 @@ class GatewayService:
             )
           break
 
-        await self._subscribers.heartbeat(gen_id, sub_id)
-
+    closed = asyncio.Event()
+    heartbeat_task = asyncio.create_task(self._keep_subscriber_registered(gen_id, sub_id, closed))
     try:
       async for frame in self._sse_encoder.wrap_with_heartbeats(_event_frames()):
         yield frame
     finally:
-      await self._canceller.on_unsubscribe(gen_id, sub_id)
+      # Signal the heartbeat instead of cancelling it: a revival cancelled halfway leaves the
+      # generation DRAINING with no timer, so it would never expire (I6).
+      closed.set()
+      # A client disconnect cancels every await made here, so unsubscribe in a separate task.
+      cleanup_task = asyncio.create_task(
+        self._unsubscribe_after_heartbeat(gen_id, sub_id, heartbeat_task)
+      )
+      self._cleanup_tasks.add(cleanup_task)
+      cleanup_task.add_done_callback(self._cleanup_tasks.discard)
+      await asyncio.shield(cleanup_task)
 
   async def stop(self, gen_id: str) -> None:
     """Immediately stop ``gen_id``, skipping the drain timeout."""

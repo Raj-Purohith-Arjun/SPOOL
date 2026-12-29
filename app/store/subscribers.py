@@ -48,6 +48,11 @@ return redis.call('ZCARD', KEYS[1])
 class SubscriberRegistry(Protocol):
   """Tracks active subscribers per generation with TTL-based crash pruning (I6, I7)."""
 
+  @property
+  def ttl_seconds(self) -> float:
+    """Seconds a subscriber stays registered without a heartbeat."""
+    ...
+
   async def register(self, gen_id: str, sub_id: str) -> int:
     """Register ``sub_id`` on ``gen_id`` and return the updated active count."""
     ...
@@ -78,6 +83,10 @@ class InMemorySubscriberRegistry:
     self._ttl_seconds = ttl_seconds
     self._clock = clock or time.monotonic
     self._subscribers: dict[str, dict[str, float]] = {}
+
+  @property
+  def ttl_seconds(self) -> float:
+    return self._ttl_seconds
 
   def _prune(self, gen_id: str) -> dict[str, float]:
     subs = self._subscribers.get(gen_id)
@@ -125,6 +134,10 @@ class RedisSubscriberRegistry:
     self._unregister_script = self._redis.register_script(_UNREGISTER_LUA)
     self._heartbeat_script = self._redis.register_script(_HEARTBEAT_LUA)
     self._active_count_script = self._redis.register_script(_ACTIVE_COUNT_LUA)
+
+  @property
+  def ttl_seconds(self) -> float:
+    return self._ttl_seconds
 
   @staticmethod
   def subscribers_key(gen_id: str) -> str:
