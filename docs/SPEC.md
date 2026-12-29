@@ -9,7 +9,7 @@ the real app.
 - [x] 1.1 Keep live subscribers registered (fd98b59)
 - [x] 1.2 Deliver every token before the terminal frame (e46dbe8)
 - [x] 1.3 Fail orphaned generations (85e599e)
-- [ ] 1.4 Share the drain deadline across replicas
+- [x] 1.4 Share the drain deadline across replicas (fed8f28)
 - [ ] 1.6 Stop finished producers from hanging
 - [ ] 1.5 Connect startup and shutdown
 
