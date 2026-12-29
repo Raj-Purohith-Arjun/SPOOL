@@ -22,6 +22,17 @@ class GenerationRegistryProtocol(Protocol):
     """Return the current ``GenerationStatus`` for ``gen_id``."""
     ...
 
+  async def live_gen_ids(self) -> list[str]:
+    """Return the ids of all non-terminal generations, oldest first."""
+    ...
+
+  async def fail_orphan(self, gen_id: str, grace_seconds: float) -> bool:
+    """Fail ``gen_id`` if it is older than ``grace_seconds`` and has no producer lease.
+
+    Return ``True`` only if this call failed it.
+    """
+    ...
+
 
 @dataclass(frozen=True, slots=True)
 class CoalesceResult:
@@ -68,6 +79,15 @@ class GenerationRegistry:
       if lifecycle is None:
         raise KeyError(f"Unknown generation: {gen_id!r}")
       return lifecycle.state
+
+  async def live_gen_ids(self) -> list[str]:
+    """Return the ids of all non-terminal generations, oldest first."""
+    async with self._lock:
+      return [gen_id for gen_id, state in self._lifecycles.items() if not state.is_terminal]
+
+  async def fail_orphan(self, gen_id: str, grace_seconds: float) -> bool:
+    """Return ``False``: a single process has no leases to inspect."""
+    return False
 
 
 GenerationCoalescer = GenerationRegistry

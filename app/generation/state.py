@@ -32,7 +32,8 @@ class InvalidTransitionError(Exception):
 
 
 _ALLOWED_TRANSITIONS: dict[GenerationStatus, frozenset[GenerationStatus]] = {
-  GenerationStatus.PENDING: frozenset({GenerationStatus.RUNNING}),
+  # FAILED covers a replica that crashes before its producer starts.
+  GenerationStatus.PENDING: frozenset({GenerationStatus.RUNNING, GenerationStatus.FAILED}),
   GenerationStatus.RUNNING: frozenset(
     {
       GenerationStatus.DRAINING,
