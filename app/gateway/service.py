@@ -7,13 +7,14 @@ import httpx
 import structlog
 from redis.exceptions import RedisError
 
-from app.cancel import DeferredCanceller
+from app.cancel import DeferredCanceller, GenerationReaper
 from app.core.telemetry import GatewayTelemetry
 from app.generation import GenerationRegistryProtocol, GenerationStatus, InvalidTransitionError
 from app.producer import Producer, ProducerConfig
 from app.sse import SseEncoder
 from app.store.lease import LeaseStore, StaleLeaseError
 from app.store.protocol import (
+  GenerationClosedError,
   GenerationStore,
   TerminalStatus,
   format_event_id,
@@ -23,6 +24,10 @@ from app.store.subscribers import SubscriberRegistry
 from app.upstream import UpstreamAdapter
 
 logger = structlog.get_logger(__name__)
+
+SHUTDOWN_REASON = "shutdown"
+# Leaves part of the overall shutdown timeout for closing timers if a producer will not end.
+PRODUCER_EXIT_TIMEOUT_SECONDS = 1.5
 
 
 class GatewayService:
@@ -54,6 +59,49 @@ class GatewayService:
     self._producer_tasks: dict[str, asyncio.Task[None]] = {}
     # Strong references: the event loop alone may drop a running task.
     self._cleanup_tasks: set[asyncio.Task[None]] = set()
+    self._reaper: GenerationReaper | None = None
+
+  def start_reaper(self, interval_seconds: float, orphan_grace_seconds: float) -> None:
+    """Start sweeping the live generations of every replica for orphans and lost drains."""
+    self._reaper = GenerationReaper(
+      self._registry,
+      self._subscribers,
+      self._canceller,
+      interval_seconds=interval_seconds,
+      orphan_grace_seconds=orphan_grace_seconds,
+    )
+    self._reaper.start(self._registry.live_gen_ids)
+
+  async def _fail_for_shutdown(self, gen_id: str) -> None:
+    """End ``gen_id`` as FAILED, unless it has already ended."""
+    try:
+      await self._gen_store.mark_terminal(gen_id, TerminalStatus.FAILED, reason=SHUTDOWN_REASON)
+      await self._registry.transition(gen_id, GenerationStatus.FAILED)
+    except (GenerationClosedError, InvalidTransitionError, KeyError):
+      pass  # It ended on its own first, and that outcome stands (I4).
+    except RedisError:
+      # The reaper on another replica fails it once the lease is gone.
+      logger.warning("shutdown_mark_failed", gen_id=gen_id, exc_info=True)
+
+  async def aclose(self) -> None:
+    """Shut down this replica's work; generations owned by other replicas are left alone."""
+    producers = dict(self._producer_tasks)
+    # Mark before cancelling: a producer that loses the cancellation then cannot append or
+    # mark COMPLETED, because the log is already closed (I4).
+    await asyncio.gather(*(self._fail_for_shutdown(gen_id) for gen_id in producers))
+    for task in producers.values():
+      task.cancel()
+    if producers:
+      await asyncio.wait(producers.values(), timeout=PRODUCER_EXIT_TIMEOUT_SECONDS)
+      unfinished = [gen_id for gen_id, task in producers.items() if not task.done()]
+      if unfinished:
+        logger.error("shutdown_producers_unfinished", gen_ids=unfinished)
+    # Disconnected streams may still be unsubscribing, which can arm a drain timer.
+    if self._cleanup_tasks:
+      await asyncio.wait(set(self._cleanup_tasks))
+    if self._reaper is not None:
+      await self._reaper.aclose()
+    await self._canceller.aclose()
 
   async def _run_producer(self, gen_id: str, prompt: str) -> None:
     producer = Producer(
@@ -64,6 +112,9 @@ class GatewayService:
     )
     try:
       await producer.run(gen_id, self._upstream.stream(prompt))
+    except GenerationClosedError:
+      # Stopped, expired or shut down just as the upstream finished.
+      logger.info("producer_finished_after_terminal", gen_id=gen_id)
     except (StaleLeaseError, httpx.HTTPError, RuntimeError, OSError, ValueError):
       logger.exception("producer_run_failed", gen_id=gen_id)
     finally:
