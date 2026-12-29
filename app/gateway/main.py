@@ -1,6 +1,11 @@
+import asyncio
+import contextlib
 import hashlib
+from collections.abc import AsyncIterator, Coroutine
 from pathlib import Path
+from typing import Any
 
+import structlog
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -8,7 +13,8 @@ from pydantic import BaseModel, Field
 from app.cancel import DeferredCanceller
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
-from app.core.redis import get_redis_client
+from app.core.redis import close_pool, get_redis_client
+from app.core.telemetry import GatewayTelemetry
 from app.gateway.service import GatewayService
 from app.generation import RedisGenerationRegistry
 from app.middleware.auth import ApiKeyAuthMiddleware
@@ -21,6 +27,11 @@ from app.store.protocol import InvalidOffsetError, OffsetAheadError
 from app.store.redis_store import RedisGenerationStore
 from app.store.subscribers import RedisSubscriberRegistry
 from app.upstream import GeminiAdapter, GroqAdapter, SyntheticAdapter, UpstreamAdapter
+
+logger = structlog.get_logger(__name__)
+
+# Part of the shutdown timeout reserved for disconnecting Redis.
+POOL_CLOSE_SHARE = 0.2
 
 
 class StreamRequest(BaseModel):
@@ -67,11 +78,13 @@ def _build_default_service(settings: Settings | None = None) -> GatewayService:
   redis_store = RedisGenerationStore(redis, ttl_seconds=cfg.generation_ttl_seconds)
   subscribers = RedisSubscriberRegistry(redis, ttl_seconds=cfg.subscriber_ttl_seconds)
   registry = RedisGenerationRegistry(redis, ttl_seconds=cfg.generation_ttl_seconds)
+  telemetry = GatewayTelemetry()
   canceller = DeferredCanceller(
     registry=registry,
     subscribers=subscribers,
     gen_store=redis_store,
     drain_timeout_seconds=cfg.drain_timeout_seconds,
+    telemetry=telemetry,
   )
   upstream = build_upstream_adapter(cfg)
   return GatewayService(
@@ -82,13 +95,41 @@ def _build_default_service(settings: Settings | None = None) -> GatewayService:
     canceller=canceller,
     upstream=upstream,
     sse_encoder=SseEncoder(),
-    producer_config=ProducerConfig(lease_ttl_ms=cfg.lease_ttl_ms),
+    producer_config=ProducerConfig(
+      lease_ttl_ms=cfg.lease_ttl_ms,
+      # Renew at least three times per TTL, or a short lease expires between heartbeats.
+      heartbeat_interval_seconds=min(
+        ProducerConfig().heartbeat_interval_seconds, cfg.lease_ttl_ms / 3000
+      ),
+    ),
+    telemetry=telemetry,
   )
 
 
 def _derive_request_key(request: StreamRequest) -> str:
   raw = f"{request.session_id}:{request.user_id}:{request.prompt}".encode()
   return hashlib.sha256(raw).hexdigest()
+
+
+async def _finish_within(step: str, work: Coroutine[Any, Any, None], seconds: float) -> None:
+  """Await ``work`` for at most ``seconds``, then give up on it."""
+  task = asyncio.create_task(work)
+  # asyncio.wait, not wait_for: a Redis call can swallow a cancellation, and wait_for would
+  # then keep waiting for it.
+  done, _ = await asyncio.wait({task}, timeout=seconds)
+  if done:
+    task.result()
+  else:
+    task.cancel()
+    logger.error("shutdown_timed_out", step=step, timeout_seconds=seconds)
+
+
+async def _shut_down(service: GatewayService, timeout_seconds: float) -> None:
+  """Close the service, then the Redis pool, within ``timeout_seconds`` altogether."""
+  # The pool keeps its own share, so a stuck service cannot stop it from being closed.
+  pool_seconds = timeout_seconds * POOL_CLOSE_SHARE
+  await _finish_within("service", service.aclose(), timeout_seconds - pool_seconds)
+  await _finish_within("redis_pool", close_pool(), pool_seconds)
 
 
 def create_app(service: GatewayService | None = None, api_key: str | None = None) -> FastAPI:
@@ -98,7 +139,15 @@ def create_app(service: GatewayService | None = None, api_key: str | None = None
   gateway_service = service or _build_default_service(settings)
   resolved_api_key = api_key if api_key is not None else settings.gateway_api_key
 
-  gateway_app = FastAPI(title="Streaming Assistant Gateway", version="0.1.0")
+  @contextlib.asynccontextmanager
+  async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    gateway_service.start_reaper(settings.reaper_interval_seconds, settings.orphan_grace_seconds)
+    try:
+      yield
+    finally:
+      await _shut_down(gateway_service, settings.shutdown_timeout_seconds)
+
+  gateway_app = FastAPI(title="Streaming Assistant Gateway", version="0.1.0", lifespan=lifespan)
   gateway_app.add_middleware(ErrorHandlingMiddleware)
   gateway_app.add_middleware(CorrelationIdMiddleware)
   gateway_app.add_middleware(

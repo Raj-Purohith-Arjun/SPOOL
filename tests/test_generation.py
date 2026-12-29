@@ -51,6 +51,10 @@ def test_state_transitions() -> None:
   assert validate_transition(GenerationStatus.RUNNING, GenerationStatus.FAILED) == (
     GenerationStatus.FAILED
   )
+  # A replica can crash before its producer starts.
+  assert validate_transition(GenerationStatus.PENDING, GenerationStatus.FAILED) == (
+    GenerationStatus.FAILED
+  )
 
   # Invalid jumps must be rejected.
   with pytest.raises(InvalidTransitionError):
@@ -140,3 +144,38 @@ async def test_redis_registry_multi_replica_coalesce_and_transitions() -> None:
   finally:
     await redis_a.aclose()
     await redis_b.aclose()
+
+
+async def test_in_memory_registry_lists_live_generations_but_never_fails_orphans() -> None:
+  """One process has no leases to inspect, so it cannot tell that a producer is gone."""
+  registry = GenerationRegistry()
+  live_id, _ = await registry.get_or_create("live")
+  done_id, _ = await registry.get_or_create("done")
+  await registry.transition(done_id, GenerationStatus.RUNNING)
+  await registry.transition(done_id, GenerationStatus.COMPLETED)
+
+  assert await registry.live_gen_ids() == [live_id]
+  assert await registry.fail_orphan(live_id, 0.0) is False
+  assert await registry.get_status(live_id) == GenerationStatus.PENDING
+
+
+async def test_redis_live_index_tracks_only_live_generations() -> None:
+  """The live index drops terminal and vanished generations, and always has a TTL."""
+  redis = await _connect_redis_or_skip()
+  try:
+    registry = RedisGenerationRegistry(redis, ttl_seconds=120)
+    live_id, _ = await registry.get_or_create(f"live-{uuid.uuid4()}")
+    failed_id, _ = await registry.get_or_create(f"failed-{uuid.uuid4()}")
+    vanished_id, _ = await registry.get_or_create(f"vanished-{uuid.uuid4()}")
+    assert {live_id, failed_id, vanished_id} <= set(await registry.live_gen_ids())
+
+    await registry.transition(failed_id, GenerationStatus.FAILED)
+    await redis.delete(registry.status_key(vanished_id))
+    live = await registry.live_gen_ids()
+    assert live_id in live
+    assert failed_id not in live
+    assert vanished_id not in live
+    assert await redis.zscore(registry.LIVE_KEY, vanished_id) is None
+    assert await redis.ttl(registry.LIVE_KEY) > 0
+  finally:
+    await redis.aclose()

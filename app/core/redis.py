@@ -20,3 +20,11 @@ def get_pool() -> ConnectionPool:
 
 def get_redis_client() -> Redis:
   return Redis(connection_pool=get_pool())
+
+
+async def close_pool() -> None:
+  """Disconnect the shared pool, if one was created. The next ``get_pool`` builds a new one."""
+  global _pool
+  if _pool is not None:
+    pool, _pool = _pool, None
+    await pool.aclose()

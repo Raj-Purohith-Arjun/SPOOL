@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Edit(tests/holdout/**)",
+      "Edit(app/grpc_server/generated/**)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/stop_verify.sh\"",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
