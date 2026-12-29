@@ -6,11 +6,12 @@ Close the four lifecycle bugs reproduced against live Redis on 2026-12-28, then 
 the real app.
 
 ### Index
-- [ ] 1.1 Keep live subscribers registered
+- [x] 1.1 Keep live subscribers registered (fd98b59)
 - [x] 1.2 Deliver every token before the terminal frame (e46dbe8)
 - [x] 1.3 Fail orphaned generations (85e599e)
 - [ ] 1.4 Share the drain deadline across replicas
 - [ ] 1.5 Connect startup and shutdown
+- [ ] 1.6 Stop finished producers from hanging
 
 ### Rules for every slice
 - Work in order. 1.1 must land before 1.5, or the running reaper would cancel healthy streams.
@@ -71,3 +72,10 @@ the real app.
   - Set uvicorn `--timeout-graceful-shutdown` in the `Dockerfile`. Uvicorn waits for open connections before running lifespan shutdown, so an active SSE stream would otherwise block it.
 - **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_lifespan.py -rs` and `make verify` pass. Tests cover the reaper starting and stopping, and an active generation ending as `FAILED` on shutdown.
 - **Watch:** Total shutdown must fit inside Docker's default 10s stop window. Do not touch generations owned by other replicas. Metrics export is out of scope because an OTLP exporter needs a new dependency.
+
+### 1.6 Stop finished producers from hanging
+- **Why:** `Producer.run` can hang after its last token while cancelling its heartbeat task. No terminal marker is written, so readers hang. The lease keeps being renewed, so the 1.3 reaper never sees an orphan. A stress run with a 1 ms heartbeat hung 259 of 2,000 producers. Likely cause, not yet confirmed: a Redis call swallows the cancellation and the heartbeat loop carries on.
+- **Touches:** `app/producer/producer.py`, `tests/test_producer_shutdown.py` (new)
+- **Do:** Confirm the cause first. Then make the heartbeat loop stop on an explicit signal instead of relying on cancellation alone, so `run` always reaches `mark_terminal` and releases its lease.
+- **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_producer_shutdown.py -rs` and `make verify` pass. The test forces a swallowed cancellation and asserts that the generation ends `COMPLETED` and the lease is released.
+- **Watch:** I3, I4. The lease must stay valid until the terminal write, which is fenced.
