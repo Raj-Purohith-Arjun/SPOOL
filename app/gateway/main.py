@@ -15,6 +15,12 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.core.redis import close_pool, get_redis_client
 from app.core.telemetry import GatewayTelemetry
+from app.gateway.capacity import (
+  RETRY_AFTER_SECONDS,
+  SlotStreamingResponse,
+  StreamCapacity,
+  StreamSlot,
+)
 from app.gateway.service import GatewayService
 from app.generation import RedisGenerationRegistry
 from app.middleware.auth import ApiKeyAuthMiddleware
@@ -103,6 +109,7 @@ def _build_default_service(settings: Settings | None = None) -> GatewayService:
       ),
     ),
     telemetry=telemetry,
+    stream_capacity=StreamCapacity(cfg.max_streams_per_replica),
   )
 
 
@@ -166,33 +173,54 @@ def create_app(service: GatewayService | None = None, api_key: str | None = None
     demo_path = Path(__file__).resolve().parent / "static" / "demo.html"
     return FileResponse(demo_path, media_type="text/html")
 
+  def _reserve_slot() -> StreamSlot:
+    slot = gateway_service.stream_capacity.try_reserve()
+    if slot is None:
+      raise HTTPException(
+        status_code=503,
+        detail="Stream capacity reached",
+        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+      )
+    return slot
+
+  def _stream_response(
+    gen_id: str, slot: StreamSlot, last_event_id: str | None = None
+  ) -> StreamingResponse:
+    return SlotStreamingResponse(
+      gateway_service.stream_sse(gen_id, last_event_id=last_event_id),
+      slot,
+      headers={"X-Generation-Id": gen_id},
+    )
+
   @gateway_app.post("/v1/stream")
   async def stream_query(request: StreamRequest) -> StreamingResponse:
     request_key = _derive_request_key(request)
-    gen_id, _ = await gateway_service.start_or_attach(request_key, request.prompt)
-    return StreamingResponse(
-      gateway_service.stream_sse(gen_id),
-      media_type="text/event-stream",
-      headers={"X-Generation-Id": gen_id},
-    )
+    # Reserved first, so a rejected request creates no generation and calls no upstream.
+    slot = _reserve_slot()
+    try:
+      gen_id, _ = await gateway_service.start_or_attach(request_key, request.prompt)
+      return _stream_response(gen_id, slot)
+    except BaseException:
+      slot.release()
+      raise
 
   @gateway_app.get("/v1/generations/{gen_id}/stream")
   async def resume_stream(
     gen_id: str,
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
   ) -> StreamingResponse:
+    slot = _reserve_slot()
     try:
-      await gateway_service.validate_stream_request(gen_id, last_event_id)
-    except KeyError as exc:
-      raise HTTPException(status_code=404, detail=f"Generation {gen_id!r} not found") from exc
-    except (InvalidOffsetError, OffsetAheadError) as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return StreamingResponse(
-      gateway_service.stream_sse(gen_id, last_event_id=last_event_id),
-      media_type="text/event-stream",
-      headers={"X-Generation-Id": gen_id},
-    )
+      try:
+        await gateway_service.validate_stream_request(gen_id, last_event_id)
+      except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Generation {gen_id!r} not found") from exc
+      except (InvalidOffsetError, OffsetAheadError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+      return _stream_response(gen_id, slot, last_event_id)
+    except BaseException:
+      slot.release()
+      raise
 
   @gateway_app.post("/v1/generations/{gen_id}/stop")
   async def stop_generation(gen_id: str) -> dict[str, str]:

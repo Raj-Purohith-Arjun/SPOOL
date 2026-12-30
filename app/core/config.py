@@ -4,6 +4,9 @@ from functools import lru_cache
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The rest of the Redis pool stays free for producers and subscriber heartbeats.
+MAX_STREAM_SHARE_OF_POOL = 0.75
+
 
 class Settings(BaseSettings):
   model_config = SettingsConfigDict(
@@ -24,6 +27,7 @@ class Settings(BaseSettings):
 
   redis_url: str = Field(default="redis://redis:6379/0", alias="REDIS_URL")
   redis_max_connections: int = Field(default=200, alias="REDIS_MAX_CONNECTIONS")
+  max_streams_per_replica: int = Field(default=150, gt=0, alias="MAX_STREAMS_PER_REPLICA")
 
   rate_limit_requests_per_minute: int = Field(
     default=120,
@@ -51,6 +55,17 @@ class Settings(BaseSettings):
     # A shorter grace could fail a generation whose producer is still starting (I3).
     if self.orphan_grace_seconds * 1000 < self.lease_ttl_ms:
       raise ValueError("ORPHAN_GRACE_SECONDS must not be shorter than LEASE_TTL_MS")
+    return self
+
+  @model_validator(mode="after")
+  def _streams_leave_pool_headroom(self) -> "Settings":
+    # Each stream reader holds a pool connection while it is blocked on XREAD.
+    limit = int(self.redis_max_connections * MAX_STREAM_SHARE_OF_POOL)
+    if self.max_streams_per_replica > limit:
+      raise ValueError(
+        f"MAX_STREAMS_PER_REPLICA must be at most {limit}, "
+        f"{MAX_STREAM_SHARE_OF_POOL:.0%} of REDIS_MAX_CONNECTIONS"
+      )
     return self
 
 
