@@ -30,10 +30,12 @@ async def _close_upstream(upstream: AsyncIterator[str]) -> None:
 
 
 async def _cancel_task(task: asyncio.Task[None] | None) -> None:
-  if task is not None and not task.done():
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-      await task
+  if task is None:
+    return
+  task.cancel()  # does nothing to a finished task
+  # Await even a finished task: an error nobody reads is logged by asyncio as a traceback.
+  with contextlib.suppress(asyncio.CancelledError, Exception):
+    await task
 
 
 async def _stop_heartbeat(task: asyncio.Task[None] | None, stop: asyncio.Event) -> None:
