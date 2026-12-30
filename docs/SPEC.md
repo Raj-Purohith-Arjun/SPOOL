@@ -7,7 +7,7 @@ Make both front-ends run safely under load, report health, and ship as a contain
 ### Index
 - [x] 2.1 Deliver text intact and report the real outcome (bdc0776)
 - [x] 2.2 Bound concurrent streams per replica (589c2ab)
-- [ ] 2.3 Make the gRPC front-end runnable and authenticated
+- [x] 2.3 Make the gRPC front-end runnable and authenticated (b612c44)
 - [ ] 2.4 Separate readiness from liveness
 - [ ] 2.5 Publish the image to GHCR
 
@@ -35,7 +35,7 @@ Make both front-ends run safely under load, report health, and ship as a contain
 
 ### 2.3 Make the gRPC front-end runnable and authenticated
 - **Why:** There is no entrypoint. `GATEWAY_API_KEY` is ignored, `cancel_requested` silently does nothing, and there is no reaper or shutdown handling.
-- **Touches:** `app/grpc_server/server.py`, `app/grpc_server/__main__.py` (new), `app/grpc_server/auth.py` (new), `app/core/config.py`, `docker-compose.yml`, `Makefile`, `.github/workflows/ci.yml`, `scripts/gate-fast.sh`, `README.md`, `tests/test_grpc_serve.py` (new), `tests/test_grpc_server.py`, `tests/test_config.py`
+- **Touches:** `app/grpc_server/server.py`, `app/grpc_server/__main__.py` (new), `app/grpc_server/auth.py` (new), `app/core/config.py`, `docker-compose.yml`, `Makefile`, `.github/workflows/ci.yml`, `scripts/gate-fast.sh`, `README.md`, `tests/test_grpc_serve.py` (new), `tests/grpc_harness.py` (new), `tests/test_grpc_server.py`, `tests/test_config.py`
 - **Do:**
   - Start with `python -m app.grpc_server`, running the reaper and the same bounded shutdown as HTTP.
   - Check the API key in request metadata with an interceptor.
