@@ -6,7 +6,7 @@ Make both front-ends run safely under load, report health, and ship as a contain
 
 ### Index
 - [x] 2.1 Deliver text intact and report the real outcome (bdc0776)
-- [ ] 2.2 Bound concurrent streams per replica
+- [x] 2.2 Bound concurrent streams per replica (589c2ab)
 - [ ] 2.3 Make the gRPC front-end runnable and authenticated
 - [ ] 2.4 Separate readiness from liveness
 - [ ] 2.5 Publish the image to GHCR
