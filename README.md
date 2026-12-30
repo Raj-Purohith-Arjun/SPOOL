@@ -139,6 +139,15 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 - `POST /v1/generations/{generation_id}/stop` — Immediately transition to `STOPPED`.
 - `GET /healthz` — Health check (`{"status": "ok"}`).
 
+### gRPC
+
+`python -m app.grpc_server` serves `StreamingAssistant.StreamQuery` ([protos/assistant.proto](protos/assistant.proto)) on port `50051`. Compose runs it as the `grpc` service.
+
+- With `GATEWAY_API_KEY` set, send it as `x-api-key` or `authorization: Bearer <key>` metadata. In Compose, only the `grpc` service passes this variable through; `gateway` does not.
+- Error statuses: `UNAUTHENTICATED` (missing or wrong key), `RESOURCE_EXHAUSTED` (`MAX_STREAMS_PER_REPLICA` reached), `UNIMPLEMENTED` (`cancel_requested`), `INTERNAL` (generation failed).
+- On `SIGTERM`, the process marks its own unfinished generations `FAILED` (`shutdown`).
+- The port is plaintext (no TLS) and has no rate limiting.
+
 ### Lightweight Client Examples (`Last-Event-ID` Auto-Resume)
 
 - **Python (`httpx`)**: [examples/resumable_client.py](examples/resumable_client.py) — `ResumableStreamClient` tracks `X-Generation-ID` + `Last-Event-ID` and automatically resumes on mid-stream errors.
@@ -151,6 +160,10 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 | `UPSTREAM_MODEL` | `gemini-2.5-flash` | Model passed to upstream adapter. |
 | `SYNTHETIC_TOKENS_PER_SECOND` | `4.0` | Token rate in synthetic mode. |
 | `REDIS_URL` | `redis://redis:6379/0` | Redis connection URL. |
+| `GATEWAY_API_KEY` | `""` | API key for HTTP and gRPC. Empty turns authentication off. |
+| `GRPC_BIND_HOST` | `0.0.0.0` | gRPC listen address. |
+| `GRPC_BIND_PORT` | `50051` | gRPC listen port. |
+| `MAX_STREAMS_PER_REPLICA` | `150` | Concurrent streams per HTTP or gRPC process. |
 | `DRAIN_TIMEOUT_SECONDS` | `5.0` | Grace window T before abandoning detached streams. |
 | `LEASE_TTL_MS` | `5000` | Producer lease expiration in milliseconds. |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `120` | Client rate limit budget. |

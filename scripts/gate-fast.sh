@@ -15,7 +15,7 @@ export REDIS_URL="${REDIS_URL:-redis://localhost:6379/0}"
 die() { printf 'FAST GATE FAILED: %s\n' "$*" >&2; exit 1; }
 
 python -m ruff check app/ tests/ bench/ examples/ || die "ruff"
-python -m mypy app/cancel app/core app/gateway app/generation app/middleware app/producer app/sse app/store app/upstream app/grpc_server/server.py tests/ bench/ examples/ || die "mypy"
+python -m mypy app/cancel app/core app/gateway app/generation app/middleware app/producer app/sse app/store app/upstream app/grpc_server/__main__.py app/grpc_server/auth.py app/grpc_server/server.py tests/ bench/ examples/ || die "mypy"
 
 python -c '
 import pathlib, subprocess, sys

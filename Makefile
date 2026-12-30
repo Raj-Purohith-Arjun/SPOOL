@@ -19,7 +19,7 @@ test:
 
 verify: proto
 	$(PYTHON) -m ruff check app/ tests/ bench/ examples/
-	$(PYTHON) -m mypy app/cancel app/core app/gateway app/generation app/middleware app/producer app/sse app/store app/upstream app/grpc_server/server.py tests/ bench/ examples/
+	$(PYTHON) -m mypy app/cancel app/core app/gateway app/generation app/middleware app/producer app/sse app/store app/upstream app/grpc_server/__main__.py app/grpc_server/auth.py app/grpc_server/server.py tests/ bench/ examples/
 	$(PYTHON) -m pytest tests/ -v
 
 docker-build:

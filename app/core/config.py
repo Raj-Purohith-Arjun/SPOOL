@@ -23,7 +23,6 @@ class Settings(BaseSettings):
 
   grpc_bind_host: str = Field(default="0.0.0.0", alias="GRPC_BIND_HOST")
   grpc_bind_port: int = Field(default=50051, alias="GRPC_BIND_PORT")
-  grpc_upstream_target: str = Field(default="mock-upstream:50052", alias="GRPC_UPSTREAM_TARGET")
 
   redis_url: str = Field(default="redis://redis:6379/0", alias="REDIS_URL")
   redis_max_connections: int = Field(default=200, alias="REDIS_MAX_CONNECTIONS")
@@ -41,7 +40,7 @@ class Settings(BaseSettings):
   subscriber_ttl_seconds: float = Field(default=30.0, alias="SUBSCRIBER_TTL_SECONDS")
   reaper_interval_seconds: float = Field(default=5.0, gt=0, alias="REAPER_INTERVAL_SECONDS")
   orphan_grace_seconds: float = Field(default=15.0, gt=0, alias="ORPHAN_GRACE_SECONDS")
-  # Uvicorn's connection drain (see Dockerfile) plus this must fit Docker's 10 s stop window.
+  # The connection drain (Dockerfile, gRPC server) plus this must fit Docker's 10 s stop window.
   shutdown_timeout_seconds: float = Field(default=3.0, gt=0, alias="SHUTDOWN_TIMEOUT_SECONDS")
 
   upstream_provider: str = Field(default="synthetic", alias="UPSTREAM_PROVIDER")

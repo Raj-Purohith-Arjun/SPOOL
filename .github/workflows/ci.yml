@@ -58,6 +58,8 @@ jobs:
           app/sse
           app/store
           app/upstream
+          app/grpc_server/__main__.py
+          app/grpc_server/auth.py
           app/grpc_server/server.py
           tests/
           bench/
