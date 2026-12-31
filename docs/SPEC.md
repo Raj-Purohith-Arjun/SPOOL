@@ -9,7 +9,7 @@ Make both front-ends run safely under load, report health, and ship as a contain
 - [x] 2.2 Bound concurrent streams per replica (589c2ab)
 - [x] 2.3 Make the gRPC front-end runnable and authenticated (b612c44)
 - [x] 2.4 Separate readiness from liveness (4d88042)
-- [ ] 2.5 Publish the image to GHCR
+- [x] 2.5 Publish the image to GHCR (2160f16)
 
 ### Rules for every slice
 - Work in index order: 2.3 uses the limit from 2.2, and 2.5 smoke-tests 2.3 and 2.4.
