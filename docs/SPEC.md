@@ -10,7 +10,7 @@ Publish images people can safely pin, make the benchmarks easy to reproduce, ope
 - [x] 3.3 Add maintainer and contributor scaffolding (65a3bfa)
 - [x] 3.4 Update README, roll over SPEC, and cut v0.1.0 (c67ae8d)
 
-**Still pending:** the `v0.1.0` tag. After merge and green CI on `main`, tag with the maintainer's approval, then confirm the tag run and `docker pull` of `:0.1.0` on both architectures (3.4 "Done when").
+**Verified:** `v0.1.0` tagged on `916d8af`, CI run `52902262177` green, multi-arch manifest (`linux/amd64`, `linux/arm64`) and `docker pull` of `:0.1.0` verified on both architectures, GitHub Release published.
 
 ### Rules for every slice
 - Work in index order: 3.4 documents what 3.1–3.3 deliver.
