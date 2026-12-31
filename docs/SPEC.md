@@ -5,7 +5,7 @@
 Publish images people can safely pin, make the benchmarks easy to reproduce, open the project to contributors and release `v0.1.0`.
 
 ### Index
-- [ ] 3.1 Publish multi-arch GHCR images and safe release tags
+- [x] 3.1 Publish multi-arch GHCR images and safe release tags (5e886ff)
 - [ ] 3.2 Add a reproducible benchmark harness (make bench)
 - [ ] 3.3 Add maintainer and contributor scaffolding
 - [ ] 3.4 Update README, roll over SPEC, and cut v0.1.0
