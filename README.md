@@ -9,7 +9,7 @@
 
 Your streaming LLM sessions survive disconnects and resume exactly where they stopped, while append-only Redis logs and cursor-based SSE offsets let each replica coalesce retries onto the same upstream generation.
 
-**Measured result:** retry reattach rate rises from 0% at `T=0` to 100% at `T=5s`, with ~4% token waste — see [the benchmark details](docs/benchmarks/README.md).
+**Measured result:** in a simulated sweep with clients retrying within 3 s, retry reattach rises from 0% at `T=0` to 100% at the `T=5s` default, and an abandoned 30 s generation wastes ~15% of its tokens — see [the benchmark details](docs/benchmarks/README.md).
 
 ---
 
@@ -23,34 +23,18 @@ Mid-stream disconnect rates on mobile traffic routinely run a few percent, and e
 
 ## Quickstart
 
-Requires Python 3.11+ and Docker (running). With a newer Python, use its command in the venv step, such as `python3.12`.
-
-```bash
-git clone https://github.com/Raj-Purohith-Arjun/SPOOL.git
-cd SPOOL
-cp .env.example .env
-python3.11 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-docker compose up -d redis
-REDIS_URL="redis://localhost:6379/0" make verify   # runs make proto -> ruff -> mypy -> pytest
-docker compose up -d --build
-```
-
-Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate Disconnect** (5-second `DRAINING` window), **Resume (`Last-Event-ID`)**, and **Explicit Stop**. When Redis is unavailable, live-Redis tests skip automatically; with Redis running, `make verify` runs the full suite.
-
 ### Run the published image
 
-CI publishes `ghcr.io/raj-purohith-arjun/spool` from `main` and from `v*` tags. Each push is tagged with the full commit SHA and a version: the Git tag without its `v`, or on `main` the version in `pyproject.toml`. The `main` version tag moves with every push, so pin the SHA when you need a fixed image. The image is built for `linux/amd64`; on Apple silicon, add `--platform linux/amd64`.
+You need Docker. The image needs no API key: it streams from the built-in synthetic upstream.
 
 ```bash
-docker pull ghcr.io/raj-purohith-arjun/spool:0.1.0
 docker network create spool
 docker run -d --name spool-redis --network spool redis:7-alpine
 
 # HTTP on http://localhost:8000
 docker run -d --name spool-http --network spool -p 8000:8000 \
   -e REDIS_URL=redis://spool-redis:6379/0 \
+  -e SYNTHETIC_TOKENS_PER_SECOND=4.0 \
   ghcr.io/raj-purohith-arjun/spool:0.1.0
 
 # gRPC on localhost:50051 (optional)
@@ -59,7 +43,42 @@ docker run -d --name spool-grpc --network spool -p 50051:50051 \
   ghcr.io/raj-purohith-arjun/spool:0.1.0 python -m app.grpc_server
 ```
 
-Both use the synthetic upstream and require no API key unless you set the variables under [API Reference & Configuration](#api-reference--configuration). If the pull is refused, the package is private: run `docker login ghcr.io` with a token that has `read:packages`.
+Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate Disconnect** (5-second `DRAINING` window), **Resume (`Last-Event-ID`)**, and **Explicit Stop**.
+
+### Run from source with Docker Compose
+
+```bash
+git clone https://github.com/Raj-Purohith-Arjun/SPOOL.git
+cd SPOOL
+docker compose up -d --build   # HTTP on 8000, gRPC on 50051, Redis on 6379
+```
+
+Compose builds the image from your checkout. It streams synthetic tokens at `4.0` per second, slow enough to watch, unless you set `SYNTHETIC_TOKENS_PER_SECOND`. To run the tests, see [Development & Test Suite](#development--test-suite).
+
+### Image tags
+
+`ghcr.io/raj-purohith-arjun/spool` is a multi-arch image for `linux/amd64` and `linux/arm64`.
+
+| Published on | Tags | Moves? |
+| :--- | :--- | :--- |
+| `v*` Git tag (release) | `:vX.Y.Z`, `:X.Y.Z` (for example `:0.1.0`) | No |
+| `v*` Git tag (release) | `:latest` | Yes, with each release |
+| Push to `main` | `:<full commit SHA>` | No |
+| Push to `main` | `:edge` | Yes, with each push |
+
+If a pull is refused, the package is private: run `docker login ghcr.io` with a token that has `read:packages`.
+
+---
+
+## Use as a Template
+
+Click **Use this template** on the GitHub repository page (or fork it) to start your own copy, then adapt it:
+
+1. **Upstream provider.** Add an adapter in `app/upstream/` that satisfies `UpstreamAdapter` in [base.py](app/upstream/base.py): a `stream(prompt, *, model=None)` method that yields text deltas. Select it in `build_upstream_adapter` in [app/gateway/main.py](app/gateway/main.py), which both HTTP and gRPC use.
+2. **Auth.** The built-in check is one static API key (`GATEWAY_API_KEY`). Replace it in [app/middleware/auth.py](app/middleware/auth.py) for HTTP and [app/grpc_server/auth.py](app/grpc_server/auth.py) for gRPC.
+3. **Image name.** Change `IMAGE` in [.github/workflows/ci.yml](.github/workflows/ci.yml) so that CI publishes to your own registry path.
+
+This repository itself stays at one provider per deployment and a static key; see [What This Is Not](#what-this-is-not).
 
 ---
 
@@ -126,31 +145,41 @@ PENDING ──► RUNNING ──► (subscribers == 0) ──► DRAINING ──
 
 ## Benchmarks
 
+The numbers below come from one `make bench` run at commit `653da20`, on the machine in this table, with a synthetic upstream. Full methodology: [docs/benchmarks/README.md](docs/benchmarks/README.md).
+
+| commit | platform | python | tokens/s | TTFT p50 ms | TTFT p95 ms | resume p50 ms | resume p95 ms | over limit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 653da20 | macOS-27.2.1-arm64-arm-64bit, 15 CPUs | 3.11.18 | 15283 | 64.1 | 134.5 | 3.5 | 4.9 | 503 |
+
+`tokens/s`, `TTFT` and `resume` are measured **in-process** against local Redis: no HTTP, socket or middleware time is included, so a client sees more. Only `over limit` goes over HTTP.
+
 ### 1. Deferred-Cancellation (`T`) Parameter Sweep
 
-Reproduce with `python -m bench.sweep` (`bench/out/sweep_results.json`). Runs against in-memory stores by design to isolate `DeferredCanceller` policy (`n = 30` runs per point; ×15 time compression; 600 synthetic tokens at 300 tok/s). Full methodology and rationale: [docs/benchmarks/README.md](docs/benchmarks/README.md).
+Runs against in-memory stores by design to isolate the `DeferredCanceller` policy (`n = 30` runs per point; ×15 time compression; 600 synthetic tokens at 300 tok/s).
 
 | T (sim) | T (real-equiv) | `wasted_token_ratio` (p10–p90) | `reconnect_success` (p10–p90) | `retry_attach_rate` (p10–p90) | `coalesce_ctrl` |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| `0.000` | `0.0s` | `0.0017` (`0.0017–0.0017`) | `0.0000` (`0.0000–0.0000`) | `0.0000` (`0.0000–0.0000`) | `1.0000` |
-| `0.033` | `0.5s` | `0.0067` (`0.0067–0.0067`) | `0.0333` (`0.0000–0.0000`) | `0.0333` (`0.0000–0.0000`) | `1.0000` |
-| `0.067` | `1.0s` | `0.0083` (`0.0083–0.0083`) | `0.2667` (`0.0000–1.0000`) | `0.2667` (`0.0000–1.0000`) | `1.0000` |
-| `0.133` | `2.0s` | `0.0167` (`0.0167–0.0167`) | `0.5667` (`0.0000–1.0000`) | `0.5667` (`0.0000–1.0000`) | `1.0000` |
-| `0.333` | `5.0s` | `0.0424` (`0.0417–0.0433`) | `1.0000` (`1.0000–1.0000`) | `1.0000` (`1.0000–1.0000`) | `1.0000` |
-| `0.667` | `10.0s` | `0.0750` (`0.0750–0.0750`) | `1.0000` (`1.0000–1.0000`) | `1.0000` (`1.0000–1.0000`) | `1.0000` |
-| `1.333` | `20.0s` | `0.1517` (`0.1517–0.1517`) | `1.0000` (`1.0000–1.0000`) | `1.0000` (`1.0000–1.0000`) | `1.0000` |
+| `0.000` | `0.0s` | `0.0000` (`0.00–0.00`) | `0.0000` (`0.00–0.00`) | `0.0000` (`0.00–0.00`) | `1.0000` |
+| `0.033` | `0.5s` | `0.0150` (`0.01–0.01`) | `0.0333` (`0.00–0.00`) | `0.0333` (`0.00–0.00`) | `1.0000` |
+| `0.067` | `1.0s` | `0.0300` (`0.03–0.03`) | `0.2667` (`0.00–1.00`) | `0.2667` (`0.00–1.00`) | `1.0000` |
+| `0.133` | `2.0s` | `0.0600` (`0.06–0.06`) | `0.5667` (`0.00–1.00`) | `0.5667` (`0.00–1.00`) | `1.0000` |
+| `0.333` | `5.0s` | `0.1483` (`0.15–0.15`) | `1.0000` (`1.00–1.00`) | `1.0000` (`1.00–1.00`) | `1.0000` |
+| `0.667` | `10.0s` | `0.2950` (`0.29–0.29`) | `1.0000` (`1.00–1.00`) | `1.0000` (`1.00–1.00`) | `1.0000` |
+| `1.333` | `20.0s` | `0.5867` (`0.59–0.59`) | `1.0000` (`1.00–1.00`) | `1.0000` (`1.00–1.00`) | `1.0000` |
+
+At the `5.0s` default, every reconnect and retry recovered with simulated client backoffs of `0.25–3.0s`, and an abandoned 600-token (`30s`) generation wasted about `15%` of its tokens.
 
 ### 2. Real-Redis Latency Overhead
 
-Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`bench/out/latency_results.json`, 50 tokens/stream against live Redis vs unthrottled in-process adapter):
+50 tokens per stream against live Redis, compared with an unthrottled in-process adapter:
 
 | Concurrency | Direct TTFT (p50 / p99) | Gateway TTFT (p50 / p99) | Added / Token (p50 / p99) |
 | ---: | ---: | ---: | ---: |
-| `1` | `0.009 / 0.011 ms` | `2.649 / 3.837 ms` | `0.499 / 1.042 ms` |
-| `10` | `0.024 / 0.030 ms` | `59.478 / 73.235 ms` | `2.398 / 6.045 ms` |
-| `50` | `0.102 / 0.117 ms` | `410.971 / 697.873 ms` | `11.485 / 25.871 ms` |
+| `1` | `0.015 / 0.020 ms` | `0.978 / 1.219 ms` | `0.220 / 0.335 ms` |
+| `10` | `0.021 / 0.022 ms` | `9.409 / 10.119 ms` | `0.772 / 1.091 ms` |
+| `50` | `0.055 / 0.058 ms` | `66.797 / 143.534 ms` | `1.783 / 4.894 ms` |
 
-*A stateless router adds microseconds and forgets your stream; this adds 0.50 ms per token at concurrency 1 (2.40 ms at 10, 11.49 ms at 50) and can resume it.* See [docs/benchmarks/README.md](docs/benchmarks/README.md) for methodology.
+*A stateless router adds microseconds and forgets your stream; this adds 0.22 ms per token at concurrency 1 (p50; 0.77 ms at 10, 1.78 ms at 50) and can resume it.*
 
 ---
 
@@ -182,8 +211,8 @@ Neither probe needs an API key or counts against the rate limit.
 | :--- | :--- | :--- |
 | `UPSTREAM_PROVIDER` | `synthetic` | `synthetic`, `gemini`, or `groq`. |
 | `UPSTREAM_API_KEY` | `""` | Provider API key (local `.env` only). |
-| `UPSTREAM_MODEL` | `gemini-2.5-flash` | Model passed to upstream adapter. |
-| `SYNTHETIC_TOKENS_PER_SECOND` | `4.0` | Token rate in synthetic mode. |
+| `UPSTREAM_MODEL` | `""` | Model name. Empty uses `gemini-2.0-flash` for Gemini or `llama-3.3-70b-versatile` for Groq. |
+| `SYNTHETIC_TOKENS_PER_SECOND` | `25.0` | Token rate in synthetic mode. Compose sets `4.0`. |
 | `REDIS_URL` | `redis://redis:6379/0` | Redis connection URL. |
 | `GATEWAY_API_KEY` | `""` | API key for HTTP and gRPC. Empty turns authentication off. |
 | `GRPC_BIND_HOST` | `0.0.0.0` | gRPC listen address. |
@@ -199,7 +228,7 @@ Neither probe needs an API key or counts against the rate limit.
 ## Known Limitations
 
 - **Producer death cannot resume the upstream LLM call:** Replicas share the Redis Stream and lease state, so SSE readers survive gateway restarts up to the last flushed token, but if the active producer dies mid-upstream, a user cannot resume the upstream call itself.
-- **Added Redis latency vs stateless routers:** Every token incurs a Redis `XADD` Lua round-trip and `XREAD` wake-up (`0.50 ms` p50 at concurrency 1, `11.49 ms` p50 at concurrency 50).
+- **Added Redis latency vs stateless routers:** Every token incurs a Redis `XADD` Lua round-trip and `XREAD` wake-up (`0.22 ms` added per token at p50 at concurrency 1, `1.78 ms` at 50).
 - **Single-machine benchmark scope:** Both `bench/sweep.py` (in-memory stores) and `bench/latency.py` (local Docker Redis) were measured on a single host.
 
 ---
@@ -215,11 +244,27 @@ Built on ideas from [Vercel `resumable-stream`](https://github.com/vercel/resuma
 
 ---
 
+## Contributing & Community Benchmarks
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [invariants](docs/invariants.md) every change must keep.
+
+Numbers from other hardware are welcome. Run `REDIS_URL="redis://localhost:6379/0" make bench`, then share the table it prints through the [Submit Benchmark Results](https://github.com/Raj-Purohith-Arjun/SPOOL/issues/new?template=2-benchmark.yml) issue form.
+
+---
+
 ## Development & Test Suite
 
+Requires Python 3.11+ and Docker. With a newer Python, use its command in the venv step, such as `python3.12`.
+
 ```bash
+cp .env.example .env
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
 docker compose up -d redis
 REDIS_URL="redis://localhost:6379/0" make verify   # make proto -> ruff -> mypy -> pytest
 ```
+
+When Redis is unavailable, live-Redis tests skip automatically; with Redis running, `make verify` runs the full suite.
 
 Apache License 2.0. See [LICENSE](LICENSE).
