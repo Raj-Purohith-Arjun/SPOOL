@@ -7,8 +7,9 @@ from typing import Any
 
 import structlog
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from redis.asyncio import Redis
 
 from app.cancel import DeferredCanceller
 from app.core.config import Settings, get_settings
@@ -131,6 +132,38 @@ async def _finish_within(step: str, work: Coroutine[Any, Any, None], seconds: fl
     logger.error("shutdown_timed_out", step=step, timeout_seconds=seconds)
 
 
+class ReadinessProbe:
+  """Pings Redis on a connection of its own, so stream readers cannot make it queue."""
+
+  def __init__(self, redis_url: str, timeout_seconds: float) -> None:
+    self._redis = Redis.from_url(
+      redis_url, socket_timeout=timeout_seconds, socket_connect_timeout=timeout_seconds
+    )
+    self._timeout_seconds = timeout_seconds
+    self._ping: asyncio.Task[Any] | None = None
+
+  async def is_ready(self) -> bool:
+    # Concurrent probes share one ping, so a stalled Redis cannot pile up connections.
+    if self._ping is None or self._ping.done():
+      self._ping = asyncio.ensure_future(self._redis.ping())
+      # An abandoned ping may still fail later; read its error so asyncio does not log it.
+      self._ping.add_done_callback(lambda task: task.cancelled() or task.exception())
+    ping = self._ping
+    # asyncio.wait, not wait_for: redis-py retries, and can swallow a cancellation.
+    done, _ = await asyncio.wait({ping}, timeout=self._timeout_seconds)
+    if not done:
+      ping.cancel()
+      logger.warning("readiness_failed", reason="timeout")
+      return False
+    if ping.cancelled() or ping.exception() is not None:
+      logger.warning("readiness_failed", reason="redis_error")
+      return False
+    return True
+
+  async def aclose(self) -> None:
+    await self._redis.aclose()
+
+
 async def _shut_down(service: GatewayService, timeout_seconds: float) -> None:
   """Close the service, then the Redis pool, within ``timeout_seconds`` altogether."""
   # The pool keeps its own share, so a stuck service cannot stop it from being closed.
@@ -145,6 +178,7 @@ def create_app(service: GatewayService | None = None, api_key: str | None = None
   configure_logging()
   gateway_service = service or _build_default_service(settings)
   resolved_api_key = api_key if api_key is not None else settings.gateway_api_key
+  readiness = ReadinessProbe(settings.redis_url, settings.readiness_timeout_seconds)
 
   @contextlib.asynccontextmanager
   async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -153,6 +187,7 @@ def create_app(service: GatewayService | None = None, api_key: str | None = None
       yield
     finally:
       await _shut_down(gateway_service, settings.shutdown_timeout_seconds)
+      await readiness.aclose()
 
   gateway_app = FastAPI(title="Streaming Assistant Gateway", version="0.1.0", lifespan=lifespan)
   gateway_app.add_middleware(ErrorHandlingMiddleware)
@@ -167,6 +202,12 @@ def create_app(service: GatewayService | None = None, api_key: str | None = None
   @gateway_app.get("/healthz")
   async def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+  @gateway_app.get("/readyz")
+  async def readyz() -> JSONResponse:
+    if await readiness.is_ready():
+      return JSONResponse({"status": "ready"})
+    return JSONResponse({"status": "unavailable"}, status_code=503)
 
   @gateway_app.get("/demo")
   async def demo_page() -> FileResponse:

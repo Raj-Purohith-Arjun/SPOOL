@@ -137,7 +137,10 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 - `POST /v1/stream` — Start or coalesce onto a generation (`{"session_id", "user_id", "prompt"}`); returns `text/event-stream` and `X-Generation-ID`.
 - `GET /v1/generations/{generation_id}/stream` — Resume SSE from `Last-Event-ID`.
 - `POST /v1/generations/{generation_id}/stop` — Immediately transition to `STOPPED`.
-- `GET /healthz` — Health check (`{"status": "ok"}`).
+- `GET /healthz` — Liveness. Returns `{"status": "ok"}` without touching Redis.
+- `GET /readyz` — Readiness. Returns `200` if Redis answers a ping within `READINESS_TIMEOUT_SECONDS`, otherwise `503`. Compose uses it as the `gateway` healthcheck.
+
+Neither probe needs an API key or counts against the rate limit.
 
 ### gRPC
 
@@ -164,6 +167,7 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 | `GRPC_BIND_HOST` | `0.0.0.0` | gRPC listen address. |
 | `GRPC_BIND_PORT` | `50051` | gRPC listen port. |
 | `MAX_STREAMS_PER_REPLICA` | `150` | Concurrent streams per HTTP or gRPC process. |
+| `READINESS_TIMEOUT_SECONDS` | `1.0` | How long `/readyz` waits for Redis. |
 | `DRAIN_TIMEOUT_SECONDS` | `5.0` | Grace window T before abandoning detached streams. |
 | `LEASE_TTL_MS` | `5000` | Producer lease expiration in milliseconds. |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `120` | Client rate limit budget. |

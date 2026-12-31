@@ -16,6 +16,16 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      # The slim image has no curl. urlopen raises on a 503, which fails the check.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   grpc:
     build:

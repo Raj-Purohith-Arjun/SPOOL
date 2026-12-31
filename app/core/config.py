@@ -43,6 +43,9 @@ class Settings(BaseSettings):
   # The connection drain (Dockerfile, gRPC server) plus this must fit Docker's 10 s stop window.
   shutdown_timeout_seconds: float = Field(default=3.0, gt=0, alias="SHUTDOWN_TIMEOUT_SECONDS")
 
+  # How long /readyz waits for Redis. Healthcheck timeouts must be longer than this.
+  readiness_timeout_seconds: float = Field(default=1.0, gt=0, alias="READINESS_TIMEOUT_SECONDS")
+
   upstream_provider: str = Field(default="synthetic", alias="UPSTREAM_PROVIDER")
   upstream_api_key: str = Field(default="", alias="UPSTREAM_API_KEY")
   upstream_model: str = Field(default="", alias="UPSTREAM_MODEL")
