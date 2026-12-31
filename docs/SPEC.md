@@ -1,6 +1,6 @@
 # SPEC.md
 
-## Active Milestone: M3 — Release & Contributor Readiness
+## Completed Milestone: M3 — Release & Contributor Readiness
 
 Publish images people can safely pin, make the benchmarks easy to reproduce, open the project to contributors and release `v0.1.0`.
 
@@ -8,7 +8,9 @@ Publish images people can safely pin, make the benchmarks easy to reproduce, ope
 - [x] 3.1 Publish multi-arch GHCR images and safe release tags (5e886ff)
 - [x] 3.2 Add a reproducible benchmark harness (make bench) (9e1b307)
 - [x] 3.3 Add maintainer and contributor scaffolding (65a3bfa)
-- [ ] 3.4 Update README, roll over SPEC, and cut v0.1.0
+- [x] 3.4 Update README, roll over SPEC, and cut v0.1.0 (c67ae8d)
+
+**Still pending:** the `v0.1.0` tag. After merge and green CI on `main`, tag with the maintainer's approval, then confirm the tag run and `docker pull` of `:0.1.0` on both architectures (3.4 "Done when").
 
 ### Rules for every slice
 - Work in index order: 3.4 documents what 3.1–3.3 deliver.
@@ -41,7 +43,7 @@ Publish images people can safely pin, make the benchmarks easy to reproduce, ope
 
 ### 3.4 Update README, roll over SPEC, and cut v0.1.0
 - **Why:** The README describes `amd64`-only images and a moving version tag, and no release exists.
-- **Touches:** `README.md`, `docs/SPEC.md`, the `v0.1.0` Git tag
+- **Touches:** `README.md`, `CHANGELOG.md`, `docs/benchmarks/README.md`, `docs/adr/004-choosing-drain-timeout.md`, `docs/SPEC.md`, the `v0.1.0` Git tag
 - **Do:** Document the `edge`, `latest`, version and SHA tags, both architectures and `make bench`. Move M3 to completed. After the changes are merged and CI is green on `main`, tag that commit `v0.1.0`, with the maintainer's approval before pushing the tag.
 - **Done when:** `scripts/gate-fast.sh` exits 0, `make verify` passes, the tag run is green, and `docker pull` of `:0.1.0` works on both architectures.
 - **Watch:** A release tag is not moved or reused once published. README claims must match what the tag run published.
