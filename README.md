@@ -39,6 +39,28 @@ docker compose up -d --build
 
 Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate Disconnect** (5-second `DRAINING` window), **Resume (`Last-Event-ID`)**, and **Explicit Stop**. When Redis is unavailable, live-Redis tests skip automatically; with Redis running, `make verify` runs the full suite.
 
+### Run the published image
+
+CI publishes `ghcr.io/raj-purohith-arjun/spool` from `main` and from `v*` tags. Each push is tagged with the full commit SHA and a version: the Git tag without its `v`, or on `main` the version in `pyproject.toml`. The `main` version tag moves with every push, so pin the SHA when you need a fixed image. The image is built for `linux/amd64`; on Apple silicon, add `--platform linux/amd64`.
+
+```bash
+docker pull ghcr.io/raj-purohith-arjun/spool:0.1.0
+docker network create spool
+docker run -d --name spool-redis --network spool redis:7-alpine
+
+# HTTP on http://localhost:8000
+docker run -d --name spool-http --network spool -p 8000:8000 \
+  -e REDIS_URL=redis://spool-redis:6379/0 \
+  ghcr.io/raj-purohith-arjun/spool:0.1.0
+
+# gRPC on localhost:50051 (optional)
+docker run -d --name spool-grpc --network spool -p 50051:50051 \
+  -e REDIS_URL=redis://spool-redis:6379/0 \
+  ghcr.io/raj-purohith-arjun/spool:0.1.0 python -m app.grpc_server
+```
+
+Both use the synthetic upstream and require no API key unless you set the variables under [API Reference & Configuration](#api-reference--configuration). If the pull is refused, the package is private: run `docker login ghcr.io` with a token that has `read:packages`.
+
 ---
 
 ## The Core Inversion

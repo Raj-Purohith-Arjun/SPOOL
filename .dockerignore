@@ -1,0 +1,17 @@
+# Allowlist: nothing enters the build context unless the Dockerfile copies it. This keeps
+# .env, .git, .venv, caches, tests, docs and agent configs out, including ones added later.
+*
+!app
+!protos
+!pyproject.toml
+!README.md
+!Makefile
+
+# Excluded again from inside the allowed directories.
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*
+**/.DS_Store
+# Local build output; the image generates its own stubs.
+app/grpc_server/generated/*_pb2*.py*
