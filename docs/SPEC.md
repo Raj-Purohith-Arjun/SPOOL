@@ -27,9 +27,9 @@ Publish images people can safely pin, make the benchmarks easy to reproduce, ope
 
 ### 3.2 Add a reproducible benchmark harness (make bench)
 - **Why:** The benchmarks are two separate commands with prerequisites that a reader has to work out.
-- **Touches:** `Makefile`, `bench/`, `tests/test_bench.py` (new), `docs/benchmarks/README.md`
+- **Touches:** `Makefile`, `bench/`, `tests/test_bench_smoke.py` (new), `docs/benchmarks/README.md`
 - **Do:** Add `make bench`, which runs `bench.sweep` and `bench.latency` and writes results to `bench/out/`. Fail with a clear message when Redis is unreachable. Record the commit, Python version and platform with the results.
-- **Done when:** `scripts/gate-fast.sh` exits 0, `pytest tests/test_bench.py -rs` and `make verify` pass, and `make bench` completes on a clean checkout with Redis up.
+- **Done when:** `scripts/gate-fast.sh` exits 0, `pytest tests/test_bench_smoke.py -rs` and `make verify` pass, and `make bench` completes on a clean checkout with Redis up.
 - **Watch:** No changes under `app/`. Never skip the latency benchmark silently. Published numbers must come from a recorded run.
 
 ### 3.3 Add maintainer and contributor scaffolding

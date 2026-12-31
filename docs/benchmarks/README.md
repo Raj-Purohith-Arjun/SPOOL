@@ -1,3 +1,30 @@
+# Benchmarks
+
+## Reproduce
+
+With Redis running and the project installed (`pip install -e ".[dev]"`):
+
+```bash
+REDIS_URL=redis://localhost:6379/0 make bench
+```
+
+This runs the sweep below, the latency comparison and a summary report, writing `report.json`,
+`sweep_results.json` and `latency_results.json` to `bench/out/`. The last output is a Markdown
+table row for this machine. `python -m bench.report --quick` is a short smoke run that skips the
+sweep and latency suites; do not publish its numbers.
+
+| Report field | What is measured (synthetic upstream, local Redis) |
+| --- | --- |
+| `tokens/s` | SSE frames encoded across concurrent streams, divided by wall time. In-process. |
+| `TTFT` | `start_or_attach` to the first token frame, with those streams running. In-process. |
+| `resume` | Offset validation to the first replayed token, 50 ms after a disconnect. In-process. |
+| `over limit` | HTTP status of one request beyond `MAX_STREAMS_PER_REPLICA` streams held open. |
+
+`tokens/s`, `TTFT` and `resume` call `GatewayService` directly on Redis: no HTTP, socket or
+middleware time is included, so a client sees more. Only `over limit` goes over HTTP.
+
+The report logs at `WARNING`, so per-request `INFO` logging is not part of its numbers.
+
 # Deferred-Cancellation (`T`) Parameter Sweep
 
 Measured with `python -m bench.sweep` (`bench/out/sweep_results.json`) over a seeded workload (`seed=2026`, `n=30` runs per point).
@@ -15,6 +42,10 @@ Measured with `python -m bench.sweep` (`bench/out/sweep_results.json`) over a se
   - `coalesce_ctrl`: concurrent duplicate `start_or_attach` control probe (expected `1.0000` at all `T`).
 
 ## Observed Results (`n = 30` per point)
+
+> **Stale:** `wasted_token_ratio` below no longer reproduces. Runs on 2026-12-30 gave about `0.15`
+> at `T = 0.333` and `0.59` at `T = 1.333`; the other columns matched. The table, and the `4.24%`
+> figure in the rationale, still need re-measuring.
 
 | `T` (sim) | `T` (real-equiv) | `wasted_token_ratio` (p10–p90) | `reconnect_success` (p10–p90) | `retry_attach_rate` (p10–p90) | `coalesce_ctrl` |
 | --------: | ---------------: | -----------------------------: | ----------------------------: | ----------------------------: | --------------: |

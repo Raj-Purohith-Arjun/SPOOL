@@ -310,10 +310,10 @@ async def run_sweep(seed: int = 2026) -> list[SweepPoint]:
   return points
 
 
-def main() -> None:
-  """Execute the sweep, write ``bench/out/sweep_results.json``, and print a summary table."""
+def main(out_dir: Path = Path("bench/out")) -> None:
+  """Execute the sweep, write ``sweep_results.json`` to ``out_dir``, and print a summary table."""
   points = asyncio.run(run_sweep())
-  out_path = Path("bench/out/sweep_results.json")
+  out_path = out_dir / "sweep_results.json"
   out_path.parent.mkdir(parents=True, exist_ok=True)
   payload = {
     "compression_factor": COMPRESSION_FACTOR,
