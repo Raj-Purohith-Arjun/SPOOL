@@ -7,14 +7,16 @@ from app.upstream import GeminiAdapter, GroqAdapter, SyntheticAdapter
 
 def test_settings_load_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
   monkeypatch.setenv("REDIS_URL", "redis://localhost:6380/1")
-  monkeypatch.setenv("GRPC_UPSTREAM_TARGET", "localhost:6000")
   monkeypatch.setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "50")
 
   settings = Settings()
 
   assert settings.redis_url == "redis://localhost:6380/1"
-  assert settings.grpc_upstream_target == "localhost:6000"
   assert settings.rate_limit_requests_per_minute == 50
+
+
+def test_unused_grpc_upstream_target_is_removed() -> None:
+  assert "grpc_upstream_target" not in Settings.model_fields
 
 
 def test_upstream_adapter_selection_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:

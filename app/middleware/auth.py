@@ -3,7 +3,7 @@ import hmac
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-_PUBLIC_PATHS = frozenset({"/healthz", "/demo"})
+_PUBLIC_PATHS = frozenset({"/healthz", "/readyz", "/demo"})
 
 
 def _extract_api_key(headers: list[tuple[bytes, bytes]]) -> str | None:

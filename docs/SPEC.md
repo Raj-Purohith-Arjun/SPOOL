@@ -1,6 +1,67 @@
 # SPEC.md
 
-## Active Milestone: M1 — Lifecycle Correctness
+## Active Milestone: M2 — Production Readiness
+
+Make both front-ends run safely under load, report health, and ship as a container image.
+
+### Index
+- [x] 2.1 Deliver text intact and report the real outcome (bdc0776)
+- [x] 2.2 Bound concurrent streams per replica (589c2ab)
+- [x] 2.3 Make the gRPC front-end runnable and authenticated (b612c44)
+- [x] 2.4 Separate readiness from liveness (4d88042)
+- [x] 2.5 Publish the image to GHCR (2160f16)
+
+### Rules for every slice
+- Work in index order: 2.3 uses the limit from 2.2, and 2.5 smoke-tests 2.3 and 2.4.
+- Write the failing test, show it failing, then stop for approval before implementing (`AGENTS.md`, workflow rule 2). Test and fix land together as one commit.
+- Run `Done when` commands with `REDIS_URL=redis://localhost:6379/0` and Redis up. A skipped test does not count as a pass.
+- Split a step before starting if it needs more than about 200 changed lines.
+
+---
+
+### 2.1 Deliver text intact and report the real outcome
+- **Why:** `U+2028`, `U+2029` and `U+0085` are treated as line breaks by gRPC frame parsing and by httpx `aiter_lines()` on upstream responses. gRPC also reports a `FAILED` generation as a plain `done=true`, so truncated output looks complete.
+- **Touches:** `app/grpc_server/server.py`, `app/upstream/base.py`, `examples/resumable_client.py`, `tests/test_line_separators.py` (new), `tests/test_grpc_outcome.py` (new)
+- **Do:** Split SSE lines only on CR, LF and CRLF. On `FAILED`, end the RPC with status `INTERNAL`. On other terminal states, set `metadata["status"]` on the final message. Close `stream_sse` explicitly when the servicer stops reading.
+- **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_line_separators.py tests/test_grpc_outcome.py -rs` and `make verify` pass. Tests round-trip all three characters through both paths and cover a failed generation.
+- **Watch:** I5.
+
+### 2.2 Bound concurrent streams per replica
+- **Why:** Each reader holds a pool connection while blocked on `XREAD`. When the pool is full, calls raise immediately, including a producer's appends.
+- **Touches:** `app/core/redis.py`, `app/core/config.py`, `app/gateway/capacity.py` (new), `app/gateway/service.py`, `app/gateway/main.py`, `tests/test_capacity.py` (new)
+- **Do:** Add `MAX_STREAMS_PER_REPLICA` (default 150) and reject a value that leaves too little of the pool for producers and heartbeats. Reserve a slot before `start_or_attach`; when none is free, return 503 with `Retry-After`. Use a pool that waits a bounded time for a connection instead of failing at once.
+- **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_capacity.py -rs` and `make verify` pass. Tests show a rejected request starts no upstream call, slots are freed on disconnect, and appends succeed at full capacity.
+- **Watch:** I3, I7, I9. A rejected request must not create a generation. A leaked slot shrinks capacity permanently.
+
+### 2.3 Make the gRPC front-end runnable and authenticated
+- **Why:** There is no entrypoint. `GATEWAY_API_KEY` is ignored, `cancel_requested` silently does nothing, and there is no reaper or shutdown handling.
+- **Touches:** `app/grpc_server/server.py`, `app/grpc_server/__main__.py` (new), `app/grpc_server/auth.py` (new), `app/core/config.py`, `docker-compose.yml`, `Makefile`, `.github/workflows/ci.yml`, `scripts/gate-fast.sh`, `README.md`, `tests/test_grpc_serve.py` (new), `tests/grpc_harness.py` (new), `tests/test_grpc_server.py`, `tests/test_config.py`
+- **Do:**
+  - Start with `python -m app.grpc_server`, running the reaper and the same bounded shutdown as HTTP.
+  - Check the API key in request metadata with an interceptor.
+  - Return `UNIMPLEMENTED` for `cancel_requested`, and `RESOURCE_EXHAUSTED` at capacity.
+  - Add a `grpc` service to Compose. Remove the unused `mock-upstream` service and `GRPC_UPSTREAM_TARGET`.
+  - Type-check the new modules in all three mypy path lists.
+- **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_grpc_serve.py -rs` and `make verify` pass. A test starts a real server and covers a good key, a bad key and shutdown during a stream.
+- **Watch:** I4, I7. Shutdown fails only this process's generations.
+
+### 2.4 Separate readiness from liveness
+- **Why:** `/healthz` returns `ok` even when Redis is down. The rate limiter also counts probes and keeps an entry for every client IP forever.
+- **Touches:** `app/gateway/main.py`, `app/middleware/auth.py`, `app/middleware/rate_limit.py`, `app/core/config.py`, `docker-compose.yml`, `README.md`, `tests/test_readiness.py` (new), `tests/test_middleware.py`
+- **Do:** Keep `/healthz` free of dependencies. Add `/readyz`, which pings Redis with a short timeout and returns 503 on failure. Make both public and exempt from rate limiting. Evict idle rate-limit windows. Point the Compose healthcheck at `/readyz`.
+- **Done when:** `scripts/gate-fast.sh` exits 0, and `pytest tests/test_readiness.py tests/test_middleware.py -rs` and `make verify` pass. Tests cover Redis up, down and stalled.
+- **Watch:** A readiness check must not hang, and must not wait behind stream readers for long.
+
+### 2.5 Publish the image to GHCR
+- **Why:** CI never builds the Dockerfile, and no image is published.
+- **Touches:** `.github/workflows/ci.yml`, `.dockerignore` (new), `README.md`
+- **Do:** Add an image job that requires the tests to pass. It builds the image and smoke-tests `/readyz` and the gRPC port against Redis. On `main` and `v*` tags it pushes to `ghcr.io/raj-purohith-arjun/spool` with `GITHUB_TOKEN` and `packages: write`, tagged by commit SHA and version. Pull requests build and test only.
+- **Done when:** `scripts/gate-fast.sh` exits 0, `make verify` passes, and the image job is green on the pull request. The push is confirmed by the first run on `main`.
+- **Watch:** Only the publishing job gets write permission, and pull requests never push.
+
+---
+
+## Completed Milestone: M1 — Lifecycle Correctness
 
 Close the four lifecycle bugs reproduced against live Redis on 2026-12-28, then run the fixes in
 the real app.

@@ -8,7 +8,9 @@ import structlog
 from redis.exceptions import RedisError
 
 from app.cancel import DeferredCanceller, GenerationReaper
+from app.core.config import get_settings
 from app.core.telemetry import GatewayTelemetry
+from app.gateway.capacity import StreamCapacity
 from app.generation import GenerationRegistryProtocol, GenerationStatus, InvalidTransitionError
 from app.producer import Producer, ProducerConfig
 from app.sse import SseEncoder
@@ -45,6 +47,7 @@ class GatewayService:
     producer_config: ProducerConfig | None = None,
     owner_id: str | None = None,
     telemetry: GatewayTelemetry | None = None,
+    stream_capacity: StreamCapacity | None = None,
   ) -> None:
     self._gen_store = gen_store
     self._lease_store = lease_store
@@ -56,6 +59,10 @@ class GatewayService:
     self._producer_config = producer_config
     self._owner_id = owner_id or f"gateway-{uuid4()}"
     self._telemetry = telemetry
+    # Never unbounded: without an explicit limit, the configured one applies.
+    self.stream_capacity = stream_capacity or StreamCapacity(
+      get_settings().max_streams_per_replica
+    )
     self._producer_tasks: dict[str, asyncio.Task[None]] = {}
     # Strong references: the event loop alone may drop a running task.
     self._cleanup_tasks: set[asyncio.Task[None]] = set()

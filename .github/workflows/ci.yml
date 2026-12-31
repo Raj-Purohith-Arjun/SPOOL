@@ -3,8 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -58,6 +62,8 @@ jobs:
           app/sse
           app/store
           app/upstream
+          app/grpc_server/__main__.py
+          app/grpc_server/auth.py
           app/grpc_server/server.py
           tests/
           bench/
@@ -65,3 +71,97 @@ jobs:
 
       - name: Run pytest
         run: pytest tests/ -v
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # Only this job can publish.
+
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    env:
+      IMAGE: ghcr.io/raj-purohith-arjun/spool
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: >-
+          docker build
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --tag "$IMAGE:$GITHUB_SHA"
+          .
+
+      - name: Start HTTP and gRPC containers
+        run: |
+          for name in http grpc; do
+            command=()
+            if [ "$name" = grpc ]; then command=(python -m app.grpc_server); fi
+            docker run --detach --name "$name" --network host \
+              --env REDIS_URL=redis://localhost:6379/0 \
+              --env SYNTHETIC_TOKENS_PER_SECOND=200 \
+              "$IMAGE:$GITHUB_SHA" "${command[@]}"
+          done
+
+      - name: Smoke-test /readyz
+        run: >-
+          curl --fail --silent --show-error --max-time 5
+          --retry 30 --retry-delay 1 --retry-all-errors
+          http://localhost:8000/readyz
+
+      # A real RPC, not a port probe: it shows the stubs load and tokens flow through Redis.
+      - name: Smoke-test gRPC
+        run: |
+          docker exec -i grpc python - <<'PY'
+          import grpc
+
+          from app.grpc_server.generated import assistant_pb2, assistant_pb2_grpc
+
+          with grpc.insecure_channel("127.0.0.1:50051") as channel:
+              stub = assistant_pb2_grpc.StreamingAssistantStub(channel)
+              request = assistant_pb2.QueryRequest(session_id="ci", user_id="ci", prompt="smoke")
+              replies = list(stub.StreamQuery(request, wait_for_ready=True, timeout=30))
+
+          assert any(reply.chunk for reply in replies), "no tokens received"
+          assert replies[-1].done, "stream ended without a final message"
+          assert replies[-1].metadata["status"] == "COMPLETED", replies[-1].metadata
+          print(f"gRPC OK: {len(replies)} messages")
+          PY
+
+      - name: Show container logs
+        if: failure()
+        run: |
+          docker logs http || true
+          docker logs grpc || true
+
+      # Publishes the image that was just tested. Pull requests stop before this step.
+      - name: Push to GHCR
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          fi
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:$version"
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:$version"

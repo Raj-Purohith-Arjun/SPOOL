@@ -1,6 +1,7 @@
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+import grpc  # type: ignore[import-untyped]
 import pytest
 
 from app.cancel import DeferredCanceller
@@ -80,12 +81,13 @@ async def test_grpc_stream_returns_all_tokens_then_done() -> None:
   assert responses[-1].request_id == "req-1"
 
 
-async def test_grpc_cancel_requested_returns_immediately() -> None:
+async def test_grpc_cancel_requested_is_unimplemented() -> None:
   service = _build_test_service(tokens=["x", "y", "z"], tokens_per_second=500.0)
   servicer = StreamingAssistantServicer(service=service)  # type: ignore[call-arg]
 
   context = MagicMock()
-  context.cancelled.return_value = False
+  # Like the real abort, which raises and so never returns to the servicer.
+  context.abort = AsyncMock(side_effect=RuntimeError("aborted"))
 
   assert assistant_pb2 is not None
   request = assistant_pb2.QueryRequest(  # type: ignore[attr-defined]
@@ -95,11 +97,11 @@ async def test_grpc_cancel_requested_returns_immediately() -> None:
     cancellation_token="req-1",
     cancel_requested=True,
   )
-  responses: list[Any] = []
-  async for resp in servicer.StreamQuery(request, context):
-    responses.append(resp)
+  with pytest.raises(RuntimeError, match="aborted"):
+    async for _ in servicer.StreamQuery(request, context):
+      pass
 
-  assert responses == []
+  assert context.abort.await_args.args[0] == grpc.StatusCode.UNIMPLEMENTED
 
 
 async def test_grpc_context_cancelled_stops_early() -> None:

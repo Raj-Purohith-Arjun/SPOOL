@@ -5,10 +5,8 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
-      - "50051:50051"
     environment:
       REDIS_URL: redis://redis:6379/0
-      GRPC_UPSTREAM_TARGET: mock-upstream:50052
       RATE_LIMIT_REQUESTS_PER_MINUTE: 120
       RATE_LIMIT_BURST: 30
       UPSTREAM_PROVIDER: ${UPSTREAM_PROVIDER:-synthetic}
@@ -18,8 +16,34 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      mock-upstream:
-        condition: service_started
+    healthcheck:
+      # The slim image has no curl. urlopen raises on a 503, which fails the check.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  grpc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.grpc_server"]
+    ports:
+      - "50051:50051"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+      UPSTREAM_PROVIDER: ${UPSTREAM_PROVIDER:-synthetic}
+      UPSTREAM_API_KEY: ${UPSTREAM_API_KEY:-}
+      UPSTREAM_MODEL: ${UPSTREAM_MODEL:-}
+      SYNTHETIC_TOKENS_PER_SECOND: ${SYNTHETIC_TOKENS_PER_SECOND:-4.0}
+    depends_on:
+      redis:
+        condition: service_healthy
 
   redis:
     image: redis:7-alpine
@@ -30,9 +54,3 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-
-  mock-upstream:
-    image: python:3.11-slim
-    command: ["python", "-m", "http.server", "50052"]
-    ports:
-      - "50052:50052"

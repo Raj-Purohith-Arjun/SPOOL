@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import uuid
 from collections.abc import AsyncIterator
 
@@ -9,8 +10,14 @@ from redis.exceptions import RedisError
 from app.core.config import get_settings
 from app.producer import Producer, ProducerConfig
 from app.store.lease import Lease
-from app.store.protocol import TerminalState, TerminalStatus
+from app.store.protocol import (
+  GenerationClosedError,
+  TerminalState,
+  TerminalStatus,
+  TokenEvent,
+)
 from app.store.redis_store import RedisGenerationStore
+from tests.fakes import InMemoryGenerationStore, InMemoryLeaseStore
 
 HEARTBEAT_SECONDS = 0.01
 # How long the chosen heartbeat call stays in flight, waiting to be cancelled. It returns on its
@@ -113,3 +120,53 @@ async def test_run_finishes_when_heartbeat_swallows_cancel(
     if not run_task.done():
       run_task.cancel()
       await asyncio.wait({run_task}, timeout=RUN_DEADLINE_SECONDS)
+
+
+class _ClosedLogStore(InMemoryGenerationStore):
+  """The log closes under the producer, and ``run`` is cancelled as its pump ends."""
+
+  def __init__(self, leases: InMemoryLeaseStore) -> None:
+    super().__init__(lease_store=leases)
+    self.run_task: asyncio.Task[bool] | None = None
+    self.cancelled_after_pump_ended = False
+
+  def _cancel_run(self, pump: "asyncio.Task[None]") -> None:
+    # ``pump`` is done but ``run`` has not resumed yet, so it has not read the error.
+    assert self.run_task is not None
+    self.cancelled_after_pump_ended = pump.done() and self.run_task.cancel()
+
+  async def append_token(self, gen_id: str, token: str, *, fence: int | None = None) -> TokenEvent:
+    pump = asyncio.current_task()
+    assert pump is not None
+    pump.add_done_callback(self._cancel_run)
+    raise GenerationClosedError(f"Generation {gen_id!r} is already terminal")
+
+
+async def test_cancel_after_pump_failed_retrieves_its_error() -> None:
+  """I4: Shutdown closes the log, then cancels; the refused append must not go unread."""
+  leases = InMemoryLeaseStore()
+  store = _ClosedLogStore(leases)
+  producer = Producer(gen_store=store, lease_store=leases, owner_id="rep-1")
+
+  async def upstream() -> AsyncIterator[str]:
+    yield "a"
+
+  loop = asyncio.get_running_loop()
+  unhandled: list[str] = []
+  previous_handler = loop.get_exception_handler()
+  loop.set_exception_handler(
+    lambda _loop, context: unhandled.append(f"{context['message']}: {context.get('exception')!r}")
+  )
+  try:
+    store.run_task = asyncio.create_task(producer.run("gen", upstream()))
+    await asyncio.wait({store.run_task}, timeout=RUN_DEADLINE_SECONDS)
+
+    assert store.cancelled_after_pump_ended, "the cancel did not land in the window under test"
+    assert store.run_task.cancelled()
+    assert await leases.current_fence("gen") is None
+    # asyncio reports an unread error only when the finished task is collected.
+    store.run_task = None
+    gc.collect()
+    assert unhandled == []
+  finally:
+    loop.set_exception_handler(previous_handler)

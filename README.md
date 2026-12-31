@@ -39,6 +39,28 @@ docker compose up -d --build
 
 Open **`http://localhost:8000/demo`** to test **Start / Coalesce**, **Simulate Disconnect** (5-second `DRAINING` window), **Resume (`Last-Event-ID`)**, and **Explicit Stop**. When Redis is unavailable, live-Redis tests skip automatically; with Redis running, `make verify` runs the full suite.
 
+### Run the published image
+
+CI publishes `ghcr.io/raj-purohith-arjun/spool` from `main` and from `v*` tags. Each push is tagged with the full commit SHA and a version: the Git tag without its `v`, or on `main` the version in `pyproject.toml`. The `main` version tag moves with every push, so pin the SHA when you need a fixed image. The image is built for `linux/amd64`; on Apple silicon, add `--platform linux/amd64`.
+
+```bash
+docker pull ghcr.io/raj-purohith-arjun/spool:0.1.0
+docker network create spool
+docker run -d --name spool-redis --network spool redis:7-alpine
+
+# HTTP on http://localhost:8000
+docker run -d --name spool-http --network spool -p 8000:8000 \
+  -e REDIS_URL=redis://spool-redis:6379/0 \
+  ghcr.io/raj-purohith-arjun/spool:0.1.0
+
+# gRPC on localhost:50051 (optional)
+docker run -d --name spool-grpc --network spool -p 50051:50051 \
+  -e REDIS_URL=redis://spool-redis:6379/0 \
+  ghcr.io/raj-purohith-arjun/spool:0.1.0 python -m app.grpc_server
+```
+
+Both use the synthetic upstream and require no API key unless you set the variables under [API Reference & Configuration](#api-reference--configuration). If the pull is refused, the package is private: run `docker login ghcr.io` with a token that has `read:packages`.
+
 ---
 
 ## The Core Inversion
@@ -137,7 +159,19 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 - `POST /v1/stream` — Start or coalesce onto a generation (`{"session_id", "user_id", "prompt"}`); returns `text/event-stream` and `X-Generation-ID`.
 - `GET /v1/generations/{generation_id}/stream` — Resume SSE from `Last-Event-ID`.
 - `POST /v1/generations/{generation_id}/stop` — Immediately transition to `STOPPED`.
-- `GET /healthz` — Health check (`{"status": "ok"}`).
+- `GET /healthz` — Liveness. Returns `{"status": "ok"}` without touching Redis.
+- `GET /readyz` — Readiness. Returns `200` if Redis answers a ping within `READINESS_TIMEOUT_SECONDS`, otherwise `503`. Compose uses it as the `gateway` healthcheck.
+
+Neither probe needs an API key or counts against the rate limit.
+
+### gRPC
+
+`python -m app.grpc_server` serves `StreamingAssistant.StreamQuery` ([protos/assistant.proto](protos/assistant.proto)) on port `50051`. Compose runs it as the `grpc` service.
+
+- With `GATEWAY_API_KEY` set, send it as `x-api-key` or `authorization: Bearer <key>` metadata. In Compose, only the `grpc` service passes this variable through; `gateway` does not.
+- Error statuses: `UNAUTHENTICATED` (missing or wrong key), `RESOURCE_EXHAUSTED` (`MAX_STREAMS_PER_REPLICA` reached), `UNIMPLEMENTED` (`cancel_requested`), `INTERNAL` (generation failed).
+- On `SIGTERM`, the process marks its own unfinished generations `FAILED` (`shutdown`).
+- The port is plaintext (no TLS) and has no rate limiting.
 
 ### Lightweight Client Examples (`Last-Event-ID` Auto-Resume)
 
@@ -151,6 +185,11 @@ Reproduce with `REDIS_URL=redis://localhost:6379/0 python -m bench.latency` (`be
 | `UPSTREAM_MODEL` | `gemini-2.5-flash` | Model passed to upstream adapter. |
 | `SYNTHETIC_TOKENS_PER_SECOND` | `4.0` | Token rate in synthetic mode. |
 | `REDIS_URL` | `redis://redis:6379/0` | Redis connection URL. |
+| `GATEWAY_API_KEY` | `""` | API key for HTTP and gRPC. Empty turns authentication off. |
+| `GRPC_BIND_HOST` | `0.0.0.0` | gRPC listen address. |
+| `GRPC_BIND_PORT` | `50051` | gRPC listen port. |
+| `MAX_STREAMS_PER_REPLICA` | `150` | Concurrent streams per HTTP or gRPC process. |
+| `READINESS_TIMEOUT_SECONDS` | `1.0` | How long `/readyz` waits for Redis. |
 | `DRAIN_TIMEOUT_SECONDS` | `5.0` | Grace window T before abandoning detached streams. |
 | `LEASE_TTL_MS` | `5000` | Producer lease expiration in milliseconds. |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `120` | Client rate limit budget. |
