@@ -92,6 +92,7 @@ jobs:
 
     env:
       IMAGE: ghcr.io/raj-purohith-arjun/spool
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
       # Every step that logs in or pushes is gated on this, so pull requests do neither.
       PUBLISH: >-
         ${{ github.event_name == 'push' &&
@@ -176,6 +177,9 @@ jobs:
           {
             echo "list<<EOF"
             for name in "${names[@]}"; do echo "$IMAGE:$name"; done
+            if [ -n "${DOCKERHUB_USERNAME:-}" ]; then
+              for name in "${names[@]}"; do echo "docker.io/$DOCKERHUB_USERNAME/spool:$name"; done
+            fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -196,6 +200,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: env.PUBLISH == 'true' && env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push multi-arch image
         if: env.PUBLISH == 'true'

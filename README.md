@@ -95,7 +95,7 @@ Compose builds the image from your checkout. It streams synthetic tokens at `4.0
 <details>
 <summary>Architectures, tags and pull access</summary>
 
-`ghcr.io/raj-purohith-arjun/spool` is a multi-arch image for `linux/amd64` and `linux/arm64`.
+`ghcr.io/raj-purohith-arjun/spool` is a multi-arch image for `linux/amd64` and `linux/arm64`, mirrored to Docker Hub at `docker.io/rajpurohitharjun/spool`.
 
 | Published on | Tags | Moves? |
 | :--- | :--- | :--- |
