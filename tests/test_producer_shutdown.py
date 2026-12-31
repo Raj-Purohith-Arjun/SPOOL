@@ -170,3 +170,66 @@ async def test_cancel_after_pump_failed_retrieves_its_error() -> None:
     assert unhandled == []
   finally:
     loop.set_exception_handler(previous_handler)
+
+
+class _GatedLeaseStore(InMemoryLeaseStore):
+  """``release_lease`` blocks until the test opens the gate."""
+
+  def __init__(self) -> None:
+    super().__init__()
+    self.releasing = asyncio.Event()
+    self.gate = asyncio.Event()
+
+  async def release_lease(self, gen_id: str, owner_id: str, fence: int) -> bool:
+    self.releasing.set()
+    await self.gate.wait()
+    return await super().release_lease(gen_id, owner_id, fence)
+
+
+class _GatedUpstream:
+  """An empty upstream whose ``aclose`` blocks until it is cancelled or the gate opens."""
+
+  def __init__(self, gate: asyncio.Event) -> None:
+    self.closing = asyncio.Event()
+    self.gate = gate
+
+  def __aiter__(self) -> "_GatedUpstream":
+    return self
+
+  async def __anext__(self) -> str:
+    raise StopAsyncIteration
+
+  async def aclose(self) -> None:
+    self.closing.set()
+    await self.gate.wait()
+
+
+@pytest.mark.parametrize("cancel_during", ["upstream_close", "release_lease"])
+async def test_cancel_during_cleanup_still_releases_lease(cancel_during: str) -> None:
+  """I3: Shutdown cancelling a producer mid-cleanup must not strand its lease."""
+  leases = _GatedLeaseStore()
+  store = InMemoryGenerationStore(lease_store=leases)
+  producer = Producer(gen_store=store, lease_store=leases, owner_id="rep-1")
+  upstream = _GatedUpstream(asyncio.Event())
+  if cancel_during == "release_lease":
+    upstream.gate.set()
+    reached = leases.releasing
+  else:
+    reached = upstream.closing
+
+  run_task = asyncio.create_task(producer.run("gen", upstream))
+  # The timeouts only stop a broken producer from hanging the suite; events set the ordering.
+  await asyncio.wait_for(reached.wait(), RUN_DEADLINE_SECONDS)
+  run_task.cancel()
+  await asyncio.wait_for(leases.releasing.wait(), RUN_DEADLINE_SECONDS)
+  await asyncio.sleep(0)  # let a cancel that was not held back finish the task
+
+  # The release is still blocked, so ``run`` must be waiting for it.
+  assert not run_task.done()
+  assert await leases.current_fence("gen") is not None
+
+  leases.gate.set()
+  await asyncio.wait({run_task}, timeout=RUN_DEADLINE_SECONDS)
+
+  assert run_task.cancelled()
+  assert await leases.current_fence("gen") is None
