@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contributing guide
+    url: https://github.com/Raj-Purohith-Arjun/SPOOL/blob/main/CONTRIBUTING.md
+    about: Setup, verification and workflow.
+  - name: Report a vulnerability
+    url: https://github.com/Raj-Purohith-Arjun/SPOOL/security/advisories/new
+    about: Report security problems privately, not in a public issue.

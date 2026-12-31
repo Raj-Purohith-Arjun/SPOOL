@@ -17,6 +17,7 @@ from app.producer import ProducerConfig
 from app.sse import SseEncoder
 from app.store.redis_store import RedisGenerationStore
 from app.store.subscribers import RedisSubscriberRegistry
+from app.upstream import UpstreamAdapter
 
 CONCURRENCY_LEVELS: tuple[int, ...] = (1, 10, 50)
 TOKENS_PER_STREAM = 50
@@ -161,14 +162,10 @@ async def _measure_gateway_stream(
   return ttft_ms, inter_ms
 
 
-async def _run_concurrency_level(
-  redis: Redis,
-  concurrency: int,
-  tokens: list[str],
-) -> ConcurrencyResult:
-  rounds = max(1, (MIN_TTFT_SAMPLES + concurrency - 1) // concurrency)
-  adapter = _UnthrottledAdapter(tokens=tokens)
-
+def build_redis_service(
+  redis: Redis, upstream: UpstreamAdapter
+) -> tuple[GatewayService, DeferredCanceller]:
+  """Wire a gateway service onto Redis stores. The caller closes the canceller."""
   gen_store = RedisGenerationStore(redis, ttl_seconds=300)
   subscribers = RedisSubscriberRegistry(redis, ttl_seconds=30.0)
   registry = RedisGenerationRegistry(redis, ttl_seconds=300)
@@ -184,10 +181,22 @@ async def _run_concurrency_level(
     subscribers=subscribers,
     registry=registry,
     canceller=canceller,
-    upstream=adapter,
+    upstream=upstream,
     sse_encoder=SseEncoder(heartbeat_interval_seconds=15.0),
     producer_config=ProducerConfig(lease_ttl_ms=5000, heartbeat_interval_seconds=1.0),
   )
+  return service, canceller
+
+
+async def _run_concurrency_level(
+  redis: Redis,
+  concurrency: int,
+  tokens: list[str],
+) -> ConcurrencyResult:
+  rounds = max(1, (MIN_TTFT_SAMPLES + concurrency - 1) // concurrency)
+  adapter = _UnthrottledAdapter(tokens=tokens)
+
+  service, canceller = build_redis_service(redis, adapter)
 
   direct_ttfts: list[float] = []
   direct_inters: list[float] = []
@@ -247,10 +256,10 @@ async def run_latency_benchmark() -> tuple[str, list[ConcurrencyResult]]:
   return redis_url, results
 
 
-def main() -> None:
-  """Execute the latency benchmark, write ``bench/out/latency_results.json``, and print table."""
+def main(out_dir: Path = Path("bench/out")) -> None:
+  """Execute the latency benchmark, write ``latency_results.json`` to ``out_dir``, and print table."""
   redis_url, results = asyncio.run(run_latency_benchmark())
-  out_path = Path("bench/out/latency_results.json")
+  out_path = out_dir / "latency_results.json"
   out_path.parent.mkdir(parents=True, exist_ok=True)
   payload = {
     "redis_url": redis_url,

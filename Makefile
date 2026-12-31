@@ -1,6 +1,6 @@
 PYTHON ?= python
 
-.PHONY: proto dev test verify docker-build
+.PHONY: proto dev test verify bench docker-build
 
 proto:
 	$(PYTHON) -m grpc_tools.protoc \
@@ -21,6 +21,9 @@ verify: proto
 	$(PYTHON) -m ruff check app/ tests/ bench/ examples/
 	$(PYTHON) -m mypy app/cancel app/core app/gateway app/generation app/middleware app/producer app/sse app/store app/upstream app/grpc_server/__main__.py app/grpc_server/auth.py app/grpc_server/server.py tests/ bench/ examples/
 	$(PYTHON) -m pytest tests/ -v
+
+bench:
+	$(PYTHON) -m bench.report
 
 docker-build:
 	docker build -t streaming-assistant-gateway:latest .
