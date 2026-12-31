@@ -7,7 +7,7 @@ Publish images people can safely pin, make the benchmarks easy to reproduce, ope
 ### Index
 - [x] 3.1 Publish multi-arch GHCR images and safe release tags (5e886ff)
 - [x] 3.2 Add a reproducible benchmark harness (make bench) (9e1b307)
-- [ ] 3.3 Add maintainer and contributor scaffolding
+- [x] 3.3 Add maintainer and contributor scaffolding (65a3bfa)
 - [ ] 3.4 Update README, roll over SPEC, and cut v0.1.0
 
 ### Rules for every slice
