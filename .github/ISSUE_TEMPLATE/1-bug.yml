@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not behave as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove API keys and prompts from anything you paste. Report vulnerabilities privately.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [HTTP, gRPC, Redis, Bench, Docker]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SPOOL version, commit or image tag
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+    validations:
+      required: true
+  - type: input
+    id: redis
+    attributes:
+      label: Redis version
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include relevant logs.
+    validations:
+      required: true

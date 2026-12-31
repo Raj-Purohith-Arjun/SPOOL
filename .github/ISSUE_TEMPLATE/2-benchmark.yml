@@ -1,0 +1,37 @@
+name: Submit Benchmark Results
+description: Share a `make bench` run from your machine.
+title: "bench: "
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware and OS
+      placeholder: CPU, memory, operating system
+    validations:
+      required: true
+  - type: input
+    id: redis
+    attributes:
+      label: Redis version and how it ran
+      placeholder: e.g. 7.4 in Docker on the same host
+    validations:
+      required: true
+  - type: textarea
+    id: table
+    attributes:
+      label: "`make bench` table"
+      description: >-
+        Paste all three lines printed at the end of a full run (not `--quick`). Columns:
+        commit, platform, python, tokens/s, TTFT p50 ms, TTFT p95 ms, resume p50 ms,
+        resume p95 ms, over limit.
+      placeholder: |
+        | commit | platform | python | tokens/s | TTFT p50 ms | TTFT p95 ms | resume p50 ms | resume p95 ms | over limit |
+        | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+        | ... | ... | ... | ... | ... | ... | ... | ... | ... |
+    validations:
+      required: true
+  - type: textarea
+    id: overrides
+    attributes:
+      label: Configuration overrides
+      description: Environment variables or `.env` values you changed. Leave out secrets.
