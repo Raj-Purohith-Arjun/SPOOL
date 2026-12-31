@@ -1,6 +1,54 @@
 # SPEC.md
 
-## Active Milestone: M2 — Production Readiness
+## Active Milestone: M3 — Release & Contributor Readiness
+
+Publish images people can safely pin, make the benchmarks easy to reproduce, open the project to contributors and release `v0.1.0`.
+
+### Index
+- [ ] 3.1 Publish multi-arch GHCR images and safe release tags
+- [ ] 3.2 Add a reproducible benchmark harness (make bench)
+- [ ] 3.3 Add maintainer and contributor scaffolding
+- [ ] 3.4 Update README, roll over SPEC, and cut v0.1.0
+
+### Rules for every slice
+- Work in index order: 3.4 documents what 3.1–3.3 deliver.
+- Behaviour changes in Python start with a failing test (`AGENTS.md`, workflow rule 2).
+- Run `Done when` commands with `REDIS_URL=redis://localhost:6379/0` and Redis up. A skipped test does not count as a pass.
+- Split a step before starting if it needs more than about 200 changed lines.
+
+---
+
+### 3.1 Publish multi-arch GHCR images and safe release tags
+- **Why:** The image is built for `linux/amd64` only. A push to `main` also pushes the `pyproject.toml` version tag, so it can overwrite a released image.
+- **Touches:** `.github/workflows/ci.yml`
+- **Do:** Keep the native `linux/amd64` build and smoke tests for pull requests and pushes. After they pass, and only on pushes to `main` and `v*` tags, publish a `linux/amd64,linux/arm64` manifest with Buildx and the GitHub Actions layer cache. On `main`, push only the commit SHA and `edge`. On a `v*` tag, fail if the tag without its `v` differs from the `pyproject.toml` version, then push `vX.Y.Z`, `X.Y.Z` and `latest`.
+- **Done when:** The workflow parses as YAML, `scripts/gate-fast.sh` exits 0, `make verify` passes with no skips, and the image job is green on the pull request. Publishing is confirmed by the first runs on `main` and on a `v*` tag.
+- **Watch:** Only the image job gets `packages: write`, and pull requests never log in or push. Smoke tests must not run under QEMU.
+
+### 3.2 Add a reproducible benchmark harness (make bench)
+- **Why:** The benchmarks are two separate commands with prerequisites that a reader has to work out.
+- **Touches:** `Makefile`, `bench/`, `tests/test_bench.py` (new), `docs/benchmarks/README.md`
+- **Do:** Add `make bench`, which runs `bench.sweep` and `bench.latency` and writes results to `bench/out/`. Fail with a clear message when Redis is unreachable. Record the commit, Python version and platform with the results.
+- **Done when:** `scripts/gate-fast.sh` exits 0, `pytest tests/test_bench.py -rs` and `make verify` pass, and `make bench` completes on a clean checkout with Redis up.
+- **Watch:** No changes under `app/`. Never skip the latency benchmark silently. Published numbers must come from a recorded run.
+
+### 3.3 Add maintainer and contributor scaffolding
+- **Why:** There is no guidance on how to set up, propose changes or report a vulnerability.
+- **Touches:** `CONTRIBUTING.md` (new), `SECURITY.md` (new), `CHANGELOG.md` (new), `.github/ISSUE_TEMPLATE/` (new), `.github/pull_request_template.md` (new)
+- **Do:** Document setup, the verification gate and the test-first rule. Give a private route for vulnerability reports. Start the changelog at `0.1.0`. Add bug and feature templates, and a pull request template that asks which invariants are affected.
+- **Done when:** `scripts/gate-fast.sh` exits 0, `make verify` passes, the issue templates parse, and every documented command has been run.
+- **Watch:** Link to `docs/invariants.md` instead of restating it. Do not promise support or response times the maintainer has not agreed to.
+
+### 3.4 Update README, roll over SPEC, and cut v0.1.0
+- **Why:** The README describes `amd64`-only images and a moving version tag, and no release exists.
+- **Touches:** `README.md`, `docs/SPEC.md`, the `v0.1.0` Git tag
+- **Do:** Document the `edge`, `latest`, version and SHA tags, both architectures and `make bench`. Move M3 to completed. After the changes are merged and CI is green on `main`, tag that commit `v0.1.0`, with the maintainer's approval before pushing the tag.
+- **Done when:** `scripts/gate-fast.sh` exits 0, `make verify` passes, the tag run is green, and `docker pull` of `:0.1.0` works on both architectures.
+- **Watch:** A release tag is not moved or reused once published. README claims must match what the tag run published.
+
+---
+
+## Completed Milestone: M2 — Production Readiness
 
 Make both front-ends run safely under load, report health, and ship as a container image.
 
