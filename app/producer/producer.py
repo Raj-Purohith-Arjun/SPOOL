@@ -3,8 +3,12 @@ import contextlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+import structlog
+
 from app.store.lease import LeaseStore, StaleLeaseError
 from app.store.protocol import GenerationClosedError, GenerationStore, TerminalStatus
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +47,27 @@ async def _stop_heartbeat(task: asyncio.Task[None] | None, stop: asyncio.Event) 
   # The cancel is still needed to interrupt a call that has stalled.
   stop.set()
   await _cancel_task(task)
+
+
+async def _release_lease_despite_cancel(
+  lease_store: LeaseStore, gen_id: str, owner_id: str, fence: int
+) -> None:
+  """Release the lease even if this task is cancelled while the release is in flight."""
+
+  async def _release() -> None:
+    with contextlib.suppress(StaleLeaseError):
+      await lease_store.release_lease(gen_id, owner_id, fence)
+
+  # Shutdown can cancel a producer that is already cleaning up after seeing the closed log.
+  release = asyncio.create_task(_release())
+  try:
+    await asyncio.shield(release)
+  except asyncio.CancelledError:
+    # Finish first: once this task ends, shutdown is free to close the Redis pool.
+    await asyncio.wait({release})
+    if not release.cancelled() and release.exception() is not None:
+      logger.warning("lease_release_failed", gen_id=gen_id, exc_info=release.exception())
+    raise
 
 
 class Producer:
@@ -145,6 +170,9 @@ class Producer:
     finally:
       await _stop_heartbeat(heartbeat_task, stop_heartbeat)
       await _cancel_task(pump_task)
-      await _close_upstream(upstream)
-      with contextlib.suppress(StaleLeaseError):
-        await self._lease_store.release_lease(gen_id, self._owner_id, lease.fence)
+      try:
+        await _close_upstream(upstream)
+      finally:
+        await _release_lease_despite_cancel(
+          self._lease_store, gen_id, self._owner_id, lease.fence
+        )
